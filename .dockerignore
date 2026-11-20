@@ -6,6 +6,10 @@
 dist
 node_modules
 test
+design-references
+design-sources
+MyFlix-design-handoff-*.zip
+blu-ray-case.PNG
 myflix-cinema-designs-v2
 myflix-electric/*
 !myflix-electric/assets

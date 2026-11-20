@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1" />
   <title>MyFlix</title>
   <meta name="theme-color" content="#100b0b" />
+  <script src="/web/themes.js"></script>
   <meta name="application-name" content="MyFlix" />
   <meta name="apple-mobile-web-app-capable" content="yes" />
   <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
@@ -13,27 +14,26 @@
   <link rel="apple-touch-icon" sizes="180x180" href="/web/icons/apple-touch-icon-v2.png" />
   <link rel="icon" type="image/png" sizes="32x32" href="/web/icons/favicon-32.png" />
   <link rel="stylesheet" href="/web/style.css" />
+  <link rel="stylesheet" href="/web/themes/shared.css" />
+  <link rel="stylesheet" href="/web/themes/archive.css" />
+  <link rel="stylesheet" href="/web/themes/broadcast.css" />
+  <link rel="stylesheet" href="/web/themes/midnight.css" />
+  <link rel="stylesheet" href="/web/themes/the-shelf.css" />
+  <link rel="stylesheet" href="/web/themes/video-store.css" />
+  <link rel="stylesheet" href="/web/catalog.css" />
+  <link rel="stylesheet" href="/web/button-interactions.css" />
+  <link rel="stylesheet" href="/web/ui-states.css" />
 </head>
-<body data-app-theme="electric-lounge" data-theme="dark">
+<body>
+  <script src="/web/theme-bootstrap.js"></script>
   <div class="app-shell">
     <header class="navbar">
       <h1 id="homeBtn" class="logo" tabindex="0">MyFlix</h1>
       <div class="nav-actions">
-        <div class="mobile-filters">
-          <select id="mobileGenreFilter" class="mobile-select">
-            <option value="all">All Genres</option>
-          </select>
-          <select id="mobileSortFilter" class="mobile-select">
-            <option value="default">Sort: Default</option>
-            <option value="release_desc">Release Date: New to Old</option>
-            <option value="release_asc">Release Date: Old to New</option>
-            <option value="rating_desc">Highest Rated</option>
-            <option value="rating_asc">Lowest Rated</option>
-            <option value="runtime_asc">Shortest Runtime</option>
-            <option value="runtime_desc">Longest Runtime</option>
-          </select>
+        <div id="librarySearchControl" class="library-search-control">
+          <input id="searchInput" class="search" type="search" placeholder="Search library..." aria-label="Search your library" role="combobox" aria-autocomplete="list" aria-controls="librarySearchSuggestions" aria-expanded="false" autocomplete="off" maxlength="200" />
+          <div id="librarySearchSuggestions" class="library-search-suggestions" role="listbox" aria-label="Suggested titles" hidden></div>
         </div>
-        <input id="searchInput" class="search" type="search" placeholder="Search library..." />
         <button id="movieNightBtn" class="lounge-top-action" type="button" aria-label="Open Movie Night">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M12 3a9 9 0 1 0 9 9h-9V3Z"/><path d="M15 3.5A8.5 8.5 0 0 1 20.5 9H15V3.5Z"/><circle cx="9" cy="10" r="1.2"/><circle cx="8" cy="15" r="1.2"/><circle cx="13" cy="16" r="1.2"/></svg>
           <span>Movie Night</span>
@@ -99,6 +99,31 @@
 
       <main class="main">
         <p id="statusText" class="status">Loading library...</p>
+        <div id="catalogFilters" class="mobile-filters catalog-filters" hidden>
+          <label>Genre
+            <select id="mobileGenreFilter" class="mobile-select">
+              <option value="all">All Genres</option>
+            </select>
+          </label>
+          <label>Sort by
+            <select id="mobileSortFilter" class="mobile-select">
+              <option value="default">Sort: Default</option>
+              <option value="release_desc">Release Date: New to Old</option>
+              <option value="release_asc">Release Date: Old to New</option>
+              <option value="rating_desc">Highest Rated</option>
+              <option value="rating_asc">Lowest Rated</option>
+              <option value="runtime_asc">Shortest Runtime</option>
+              <option value="runtime_desc">Longest Runtime</option>
+            </select>
+          </label>
+          <label>Watch status
+            <select id="watchStatusFilter" class="mobile-select" title="Watched shows have all imported episodes finished.">
+              <option value="all">All titles</option>
+              <option value="unwatched">Unwatched / unfinished</option>
+              <option value="watched">Watched</option>
+            </select>
+          </label>
+        </div>
         <section id="content"></section>
       </main>
     </div>
@@ -114,14 +139,15 @@
       </div>
       <div id="playerStage" class="player-stage">
         <video id="player" playsinline></video>
+        <div id="playerLoading" class="player-loading hidden" role="status"><i aria-hidden="true"></i><span>Loading video...</span></div>
         <button id="fullscreenBackBtn" class="fullscreen-player-back icon-back-btn" type="button" aria-label="Close player">
           <svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>
         </button>
-        <button id="skipIntroBtn" class="player-marker-action hidden" type="button">Skip Intro</button>
-        <button id="nextEpisodeBtn" class="player-marker-action next-episode hidden" type="button">Next Episode</button>
+        <button id="skipIntroBtn" class="player-marker-action hidden" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 10 7L4 19V5Zm13 0h3v14h-3z"/></svg><span>Skip Intro</span></button>
+        <button id="nextEpisodeBtn" class="player-marker-action next-episode hidden" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 10 7L4 19V5Zm13 0h3v14h-3z"/></svg><span>Next Episode</span></button>
         <div id="playerControls" class="player-controls">
           <div class="player-timeline-wrap">
-            <input id="timelineRange" class="player-timeline" type="range" min="0" max="1000" value="0" />
+            <input id="timelineRange" class="player-timeline" type="range" min="0" max="1000" value="0" aria-label="Seek video" />
           </div>
           <div class="player-control-row">
             <div class="player-left-controls">
@@ -143,7 +169,7 @@
               <div class="player-volume-group">
                 <button id="muteBtn" class="player-control-btn subtle" type="button" aria-label="Mute"></button>
                 <div class="player-range-shell">
-                  <input id="volumeRange" class="player-range" type="range" min="0" max="100" value="100" />
+                  <input id="volumeRange" class="player-range" type="range" min="0" max="100" value="100" aria-label="Volume" />
                 </div>
               </div>
               <button id="fullscreenBtn" class="player-control-btn subtle" type="button" aria-label="Fullscreen"></button>
@@ -157,6 +183,13 @@
   </section>
 
   <script src="/vendor/hls.min.js"></script>
+  <script src="/web/themes/midnight-data.js"></script>
+  <script src="/web/themes/midnight.js"></script>
+  <script src="/web/themes/video-store.js"></script>
+  <script src="/web/theme-layouts.js"></script>
+  <script src="/web/library-search.js"></script>
+  <script src="/web/routes.js"></script>
+  <script src="/web/ui-states.js"></script>
   <script src="/web/app.js"></script>
 </body>
 </html>

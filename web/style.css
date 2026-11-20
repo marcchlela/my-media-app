@@ -3694,6 +3694,9 @@ body[data-app-theme="electric-lounge"] .player-stage .fullscreen-player-back {
 .movie-night-wheel-wrap { position: relative; width: min(310px, 70vw); aspect-ratio: 1; justify-self: center; }
 .movie-night-pointer { position: absolute; z-index: 2; top: -8px; left: 50%; width: 24px; height: 34px; background: #e2b667; clip-path: polygon(0 0, 100% 0, 50% 100%); transform: translateX(-50%); filter: drop-shadow(0 3px 3px #000); }
 .movie-night-wheel {
+  position: relative;
+  isolation: isolate;
+  overflow: hidden;
   width: 100%;
   height: 100%;
   display: grid;
@@ -3705,9 +3708,12 @@ body[data-app-theme="electric-lounge"] .player-stage .fullscreen-player-back {
   box-shadow: 0 0 0 3px #4e2b16, 0 20px 35px rgba(0, 0, 0, 0.55), inset 0 0 30px rgba(0, 0, 0, 0.5);
   cursor: pointer;
 }
-.movie-night-wheel::before { content: ""; width: 33%; height: 33%; border: 3px solid #d0a252; border-radius: 50%; background: #381612; box-shadow: 0 0 0 7px rgba(20, 7, 5, 0.72); }
-.movie-night-wheel span { position: absolute; font: 600 14px/1 Georgia, "Times New Roman", serif; letter-spacing: 0.13em; }
-.movie-night-wheel.spinning { transform: rotate(var(--wheel-turn)); transition: transform 2.2s cubic-bezier(0.12, 0.74, 0.16, 1); }
+.movie-night-wheel::before { content: ""; position: absolute; z-index: 1; inset: 50% auto auto 50%; transform: translate(-50%, -50%); width: 33%; height: 33%; border: 3px solid #d0a252; border-radius: 50%; background: #381612; box-shadow: 0 0 0 7px rgba(20, 7, 5, 0.72); }
+.movie-night-wheel span { position: absolute; z-index: 2; inset: 0; display: grid; place-items: center; pointer-events: none; font: 600 14px/1 Georgia, "Times New Roman", serif; letter-spacing: 0.13em; }
+.movie-night-wheel-disc { position: absolute; z-index: 0; inset: 0; border-radius: inherit; background: inherit; pointer-events: none; transform: rotate(var(--wheel-turn, 0turn)); transition: transform 2.2s cubic-bezier(0.12, 0.74, 0.16, 1); }
+@media (prefers-reduced-motion: reduce) {
+  .movie-night-wheel-disc { transition: none !important; }
+}
 .movie-night-result { padding: 28px; border-left: 1px solid rgba(210, 162, 82, 0.35); }
 .movie-night-result small { color: #c7984d; letter-spacing: 0.14em; }
 .movie-night-result h3 { margin: 9px 0; color: #f0ddbd; font: 500 31px/1.12 Georgia, "Times New Roman", serif; }

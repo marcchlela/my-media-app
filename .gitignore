@@ -7,3 +7,7 @@ dist/
 *.sqlite-shm
 *.sqlite-wal
 coverage/
+MyFlix-design-handoff-*.zip
+/blu-ray-case.PNG
+design-references/
+design-sources/

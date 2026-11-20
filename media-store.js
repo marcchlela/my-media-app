@@ -230,6 +230,29 @@ function setSetting(key, value) {
   `).run(key, String(value ?? ''), now());
 }
 
+function getStaffPicks() {
+  const saved = parseJson(getSetting('lobby_staff_picks'), {});
+  const db = getDb();
+  const movies = new Set(db.prepare("SELECT id FROM media_items WHERE media_type = 'movie'").all().map((row) => row.id));
+  const shows = new Set(db.prepare('SELECT id FROM shows').all().map((row) => row.id));
+  const clean = (values, available) => Array.isArray(values)
+    ? [...new Set(values.filter((id) => typeof id === 'string' && available.has(id)))].slice(0, 12) : [];
+  return { movies: clean(saved?.movies, movies), shows: clean(saved?.shows, shows) };
+}
+
+function setStaffPicks(input) {
+  if (!input || !Array.isArray(input.movies) || !Array.isArray(input.shows)) return false;
+  const db = getDb();
+  for (const [key, sql] of [['movies', "SELECT id FROM media_items WHERE media_type = 'movie'"], ['shows', 'SELECT id FROM shows']]) {
+    const ids = input[key];
+    if (ids.length > 12 || ids.some((id) => typeof id !== 'string') || new Set(ids).size !== ids.length) return false;
+    const valid = new Set(db.prepare(sql).all().map((row) => row.id));
+    if (ids.some((id) => !valid.has(id))) return false;
+  }
+  setSetting('lobby_staff_picks', JSON.stringify({ movies: input.movies, shows: input.shows }));
+  return true;
+}
+
 function upsertMediaSource(kind, rootPath) {
   const db = getDb();
   const timestamp = now();
@@ -582,6 +605,9 @@ function qualityTagsForRow(row) {
 
 function getPublicLibrary(userId = null) {
   const db = getDb();
+  const staffPicks = getStaffPicks();
+  const moviePicks = new Map(staffPicks.movies.map((id, index) => [id, index]));
+  const showPicks = new Map(staffPicks.shows.map((id, index) => [id, index]));
   const rows = db.prepare(`
     SELECT
       media_items.*,
@@ -637,6 +663,8 @@ function getPublicLibrary(userId = null) {
       id: row.id,
       name: row.title,
       title: row.title,
+      addedAt: row.created_at,
+      staffPickOrder: (isShow ? showPicks.get(row.show_id) : moviePicks.get(row.id)) ?? null,
       isShow,
       showId: row.show_id || null,
       showKey: row.show_id ? `show:${row.show_id}` : null,
@@ -942,7 +970,7 @@ function getAdminLibraryTree() {
       },
     });
   }
-  return { movies, shows };
+  return { movies, shows, staffPicks: getStaffPicks() };
 }
 
 function setCatalogVisibility(input, hidden) {
@@ -1166,6 +1194,7 @@ module.exports = {
   getPrivateSubtitle,
   getPublicLibrary,
   getSetting,
+  getStaffPicks,
   markUnseenUnavailable,
   migrateCatalogSchema,
   migrateLegacyAccountState,
@@ -1179,6 +1208,7 @@ module.exports = {
   setCatalogVisibility,
   setSubtitleEnabled,
   setSetting,
+  setStaffPicks,
   updateAdminMetadata,
   updateAutomaticPlaybackMarkers,
   updateEpisodeMetadata,

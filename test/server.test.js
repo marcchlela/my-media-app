@@ -62,8 +62,20 @@ test('health and library responses are safe', async () => {
   assert.equal(health.status, 200);
   const library = await fetch(`${baseUrl}/api/library`).then((response) => response.json());
   assert.equal(library.length, 1);
+  assert.ok(library[0].addedAt > 0);
   assert.equal(Object.hasOwn(library[0], 'path'), false);
   assert.equal(JSON.stringify(library).includes(root), false);
+});
+
+test('browser page and title deep links serve the client without masking API errors', async () => {
+  for (const path of ['/movies', '/tv-shows', '/account', '/settings', '/search?q=Invite', '/movies/media_123/the-invite', '/tv-shows/show_123/the-rookie', '/mobile/movies/media_123/the-invite', '/mobile/settings']) {
+    const response = await fetch(`${baseUrl}${path}`);
+    assert.equal(response.status, 200, path);
+    assert.match(response.headers.get('content-type'), /text\/html/);
+    assert.match(await response.text(), /\/web\/routes\.js/);
+  }
+  assert.equal((await fetch(`${baseUrl}/api/not-a-route`)).status, 404);
+  assert.equal((await fetch(`${baseUrl}/web/not-a-file.js`)).status, 404);
 });
 
 test('public capabilities expose client-safe playback support', async () => {
@@ -76,6 +88,35 @@ test('public capabilities expose client-safe playback support', async () => {
   assert.equal(capabilities.playback.compatibilityFallback, false);
   assert.equal(typeof capabilities.serverVersion, 'string');
   assert.equal(JSON.stringify(capabilities).includes(root), false);
+});
+
+test('client HTML revalidates and release-specific JS/CSS get immutable caching', async () => {
+  const response = await fetch(`${baseUrl}/movies`);
+  assert.equal(response.headers.get('cache-control'), 'no-store');
+  const html = await response.text();
+  const scripts = [...html.matchAll(/(?:src|href)="((?:\/web|\/vendor)\/[^"?]+\.(?:js|css)\?v=([a-f0-9]{16}))"/g)];
+  assert.ok(scripts.length > 10);
+  assert.equal(new Set(scripts.map((match) => match[2])).size, 1);
+  const asset = scripts.find((match) => match[1].includes('/web/app.js'))[1];
+  assert.match((await fetch(`${baseUrl}${asset}`)).headers.get('cache-control'), /immutable/);
+  for (const suffix of ['', '?v=old-release']) {
+    assert.match((await fetch(`${baseUrl}/web/app.js${suffix}`)).headers.get('cache-control'), /max-age=0, must-revalidate/);
+  }
+  assert.match(await fetch(`${baseUrl}/mobile`).then((res) => res.text()), new RegExp(scripts[0][2]));
+});
+
+test('database backups are independent, readable SQLite snapshots', () => {
+  const { createDatabaseBackup, listDatabaseBackups } = require('../account-store');
+  const { DatabaseSync } = require('node:sqlite');
+  const directory = path.join(root, 'backups');
+  const backup = createDatabaseBackup(directory);
+  assert.ok(backup.sizeBytes > 0);
+  const database = new DatabaseSync(backup.path, { readOnly: true });
+  try {
+    assert.equal(database.prepare('PRAGMA integrity_check').get().integrity_check, 'ok');
+    assert.ok(database.prepare("SELECT name FROM sqlite_master WHERE type='table' AND name='users'").get());
+  } finally { database.close(); }
+  assert.equal(listDatabaseBackups(directory)[0].filename, backup.filename);
 });
 
 test('HLS API forwards compatibility, adaptive, and manual mode requests', async () => {
@@ -135,7 +176,8 @@ test('mobile and desktop serve the same responsive Electric Lounge client', asyn
     fetch(`${baseUrl}/mobile`).then((response) => response.text()),
   ]);
   assert.equal(mobile, desktop);
-  assert.match(mobile, /electric-lounge/);
+  assert.match(mobile, /\/web\/themes\.js/);
+  assert.match(mobile, /\/web\/theme-bootstrap\.js/);
   assert.match(mobile, /app\.js/);
 });
 
@@ -388,4 +430,50 @@ test('admin overview is protected and reports server capabilities', async () => 
 test('cross-origin requests are denied unless configured', async () => {
   const response = await fetch(`${baseUrl}/api/library`, { headers: { Origin: 'https://evil.example' } });
   assert.equal(response.status, 403);
+});
+
+test('Staff Picks are admin-only, validated, ordered and persisted for all viewers', async () => {
+  const { getStaffPicks, getSetting } = require('../media-store');
+  fs.writeFileSync(path.join(tv, 'Staff.Show.S01E01.mp4'), Buffer.alloc(64, 4));
+  fs.writeFileSync(path.join(movies, 'Second.Pick.mp4'), Buffer.alloc(64, 5));
+  const scanner = new MediaScanner({ moviesDir: movies, tvShowsDir: tv, tmdb: { configured: false }, inspectMedia: async () => ({ durationSeconds: 60, width: 1280, height: 720 }) });
+  await scanner.scan();
+  const items = await fetch(`${baseUrl}/api/library`).then((response) => response.json());
+  const movie = items.find((item) => !item.isShow), episode = items.find((item) => item.isShow);
+  const second = items.find((item) => !item.isShow && item.id !== movie.id);
+  const url = `${baseUrl}/api/admin/library/staff-picks`;
+  const preflight = await fetch(url, { method: 'OPTIONS', headers: { Origin: baseUrl, 'Access-Control-Request-Method': 'PUT' } });
+  assert.equal(preflight.status, 204);
+  assert.ok(preflight.headers.get('access-control-allow-methods').includes('PUT'));
+  const picks = { movies: [second.id, movie.id], shows: [episode.showId] };
+  const put = (body, token = adminSessionToken) => fetch(url, { method: 'PUT', headers: { Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' }, body: JSON.stringify(body) });
+  assert.equal((await fetch(url)).status, 401);
+  assert.equal((await fetch(url, { headers: { Authorization: `Bearer ${normalSessionToken}` } })).status, 403);
+  assert.equal((await put(picks, normalSessionToken)).status, 403);
+  assert.equal((await put(picks)).status, 200);
+  assert.deepEqual(getStaffPicks(), picks);
+  assert.deepEqual(JSON.parse(getSetting('lobby_staff_picks')), picks);
+  const management = await fetch(`${baseUrl}/api/admin/library/manage`, { headers: { Authorization: `Bearer ${adminSessionToken}` } }).then((response) => response.json());
+  assert.deepEqual(management.library.staffPicks, picks);
+  for (const input of [null, {}, { movies: [movie.id, movie.id], shows: [] }, { movies: [episode.id], shows: [] }, { movies: [], shows: [movie.id] }, { movies: ['missing'], shows: [] }, { movies: Array.from({ length: 13 }, (_, index) => `fake_${index}`), shows: [] }]) {
+    assert.equal((await put(input)).status, 400);
+    assert.deepEqual(getStaffPicks(), picks, 'Rejected changes must not overwrite the existing selections');
+  }
+  closeDatabase();
+  const stored = await fetch(url, { headers: { Authorization: `Bearer ${adminSessionToken}` } }).then((response) => response.json());
+  assert.deepEqual(stored.staffPicks, picks, 'Selections survive reopening the database');
+  for (const token of [null, normalSessionToken, adminSessionToken]) {
+    const library = await fetch(`${baseUrl}/api/library`, token ? { headers: { Authorization: `Bearer ${token}` } } : {}).then((response) => response.json());
+    assert.equal(library.find((item) => item.id === movie.id).staffPickOrder, 1);
+    assert.equal(library.find((item) => item.id === second.id).staffPickOrder, 0);
+    assert.equal(library.find((item) => item.id === episode.id).staffPickOrder, 0);
+  }
+  const hidden = await fetch(`${baseUrl}/api/admin/library/visibility`, { method: 'PATCH', headers: { Authorization: `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ scope: 'movie', id: movie.id, hidden: true }) });
+  assert.equal(hidden.status, 200);
+  assert.equal((await fetch(`${baseUrl}/api/library`).then((response) => response.json())).some((item) => item.id === movie.id), false, 'Staff Picks cannot expose hidden media');
+  await fetch(`${baseUrl}/api/admin/library/visibility`, { method: 'PATCH', headers: { Authorization: `Bearer ${adminSessionToken}`, 'Content-Type': 'application/json' }, body: JSON.stringify({ scope: 'movie', id: movie.id, hidden: false }) });
+  require('../media-store').deleteCatalogEntry({ scope: 'movie', id: second.id });
+  assert.deepEqual(getStaffPicks(), { movies: [movie.id], shows: [episode.showId] }, 'Deleted titles are pruned without breaking the remaining selections');
+  assert.equal((await put({ movies: [], shows: [] })).status, 200);
+  assert.ok((await fetch(`${baseUrl}/api/library`).then((response) => response.json())).every((item) => item.staffPickOrder === null));
 });

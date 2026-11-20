@@ -1,0 +1,34 @@
+/* Shared catalog controls stay in the page; only search lives in the header. */
+.library-search-control { position:relative; width:min(360px,32vw); min-width:0; }
+body[data-app-theme] .library-search-control .search { width:100%; min-width:0; display:block; }
+body[data-app-theme] .navbar { overflow:visible; z-index:60; }
+.library-search-suggestions { position:absolute; top:calc(100% + 8px); right:0; width:max(100%,320px); max-width:calc(100vw - 32px); max-height:min(480px,65vh); overflow-y:auto; z-index:80; padding:6px; color:var(--text); background:var(--surface,var(--card)); border:1px solid var(--line); border-radius:4px; box-shadow:0 14px 32px #0004; }
+.library-search-suggestions[hidden],.library-search-control[hidden],#catalogFilters[hidden] { display:none !important; }
+body[data-app-theme] .library-search-option { display:flex; align-items:center; gap:12px; padding:9px; width:100%; min-width:0; color:var(--text); background:transparent; border:0; border-bottom:1px solid var(--line); border-radius:0; text-align:left; cursor:pointer; }
+body[data-app-theme] .library-search-option:hover,body[data-app-theme] .library-search-option[aria-selected='true'] { background:var(--surface-2,var(--panel)); outline:1px solid var(--accent); outline-offset:-1px; }
+.library-search-option img { display:block; width:36px; height:54px; object-fit:cover; flex:0 0 36px; background:var(--line); }
+.library-search-copy { display:flex; flex-direction:column; min-width:0; gap:4px; }
+.library-search-copy strong { font:600 12px/1.4 var(--font-body,inherit); overflow-wrap:anywhere; }
+.library-search-copy small,.library-search-hint { color:var(--muted); font-size:11px; line-height:1.5; }
+.library-search-hint { margin:8px 9px; }
+body[data-app-theme] #catalogFilters { display:flex; flex-wrap:wrap; align-items:end; gap:14px; max-width:1540px; margin:0 auto 24px; padding:14px 0 18px; border-bottom:1px solid var(--line); }
+#catalogFilters label { display:flex; flex-direction:column; gap:7px; min-width:0; font-size:11px; color:var(--muted); }
+body[data-app-theme] #catalogFilters .mobile-select { width:100%; min-width:160px; max-width:260px; }
+.search-results-heading { margin:0 0 24px; }
+.search-results-heading h1 { margin:0 0 8px; font-family:var(--font-display,inherit); overflow-wrap:anywhere; }
+.search-results-heading p { color:var(--muted); }
+#content h1[tabindex='-1']:focus { outline:none; }
+body[data-app-theme]:not([data-app-theme='electric-lounge']) .details-person-chip { gap:9px; max-width:100%; min-width:0; padding:6px 9px; line-height:1.4; }
+body[data-app-theme]:not([data-app-theme='electric-lounge']) .details-person-portrait { display:block; width:38px; height:48px; flex:0 0 38px; max-width:38px; object-fit:cover; border-radius:2px; }
+body[data-app-theme]:not([data-app-theme='electric-lounge']) .details-person-identity { min-width:0; overflow-wrap:anywhere; font-size:11px; }
+body[data-app-theme]:not([data-app-theme='electric-lounge']) .details-info-card { min-width:0; }
+@media (max-width:1100px) {
+  body[data-app-theme]:not([data-app-theme='electric-lounge']) .library-search-control { width:100%; grid-column:1/-1; grid-row:1; }
+}
+@media (max-width:700px) {
+  body[data-app-theme] .library-search-control { width:100%; order:1; grid-column:1/-1; grid-row:1; }
+  .library-search-suggestions { width:100%; }
+  body[data-app-theme] #catalogFilters { display:grid; grid-template-columns:minmax(0,1fr) minmax(0,1fr); gap:10px; }
+  body[data-app-theme] #catalogFilters .mobile-select { min-width:0; max-width:none; }
+  #catalogFilters label:last-child { grid-column:1/-1; }
+}

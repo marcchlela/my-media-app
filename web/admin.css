@@ -222,3 +222,10 @@ body { background: #0d0605; }
 .lounge-link,
 .admin-button { background: #25100c; }
 .admin-modal { background: #180b08; }
+.staff-pick-help { color:var(--muted); line-height:1.8; max-width:900px; }
+.staff-pick-section { margin-top:16px; }
+.staff-pick-section .catalog-row { margin-top:10px; }
+.staff-pick-toggle { white-space:nowrap; }
+.tab-strip { min-width:0; max-width:100%; overflow-x:auto; scrollbar-width:none; }
+.tab-strip::-webkit-scrollbar { display:none; }
+.tab-strip button { flex-shrink:0; white-space:nowrap; }

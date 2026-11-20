@@ -15,7 +15,7 @@ RUN npm ci --omit=dev --ignore-scripts=false \
     && npm cache clean --force
 
 COPY account-store.js env-config.js media-scanner.js media-store.js media-utils.js metadata-manager.js ./
-COPY server.js streaming.js tmdb-service.js job-manager.js stream-manager.js system-monitor.js hls-manager.js intro-detector.js ./
+COPY server.js web-assets.js streaming.js tmdb-service.js job-manager.js stream-manager.js system-monitor.js hls-manager.js intro-detector.js ./
 COPY web ./web
 COPY myflix-electric/assets/generated-3d/*-web.webp ./myflix-electric/assets/generated-3d/
 COPY myflix-electric/assets/generated-3d/cinema-room-v3.png ./myflix-electric/assets/generated-3d/

@@ -1,0 +1,38 @@
+/* Independent scale leaves each theme's poster lifts and transforms intact. */
+body[data-app-theme][data-theme] :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']),
+body:not([data-app-theme]) :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']) {
+  cursor: pointer;
+  touch-action: manipulation;
+  transition: scale 160ms ease-out, filter 160ms ease-out, transform 180ms ease-out,
+    background-color 160ms ease-out, border-color 160ms ease-out, color 160ms ease-out,
+    box-shadow 160ms ease-out, opacity 160ms ease-out;
+}
+
+@media (hover: hover) and (pointer: fine) {
+  :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']):not(:disabled):not([aria-disabled='true']):hover {
+    filter: brightness(1.08);
+  }
+}
+
+:where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']):not(:disabled):not([aria-disabled='true']):active {
+  scale: .97;
+  transition-duration: 70ms;
+}
+
+:where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']):focus-visible {
+  outline: 2px solid currentColor;
+  outline-offset: 3px;
+}
+
+body :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']):is(:disabled, [aria-disabled='true']) {
+  cursor: not-allowed;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  body :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']) {
+    transition: none !important;
+  }
+  body :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']):not(:disabled):not([aria-disabled='true']):active {
+    scale: none;
+  }
+}

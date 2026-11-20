@@ -1,18 +1,21 @@
 const TMDB_IMG = 'https://image.tmdb.org/t/p/w500';
 const SUBTITLE_SIZE_KEY = 'myMediaSubtitleFontSize';
 const WATCH_COMPLETE_THRESHOLD_PERCENT = 92;
-const SEARCH_RENDER_DEBOUNCE_MS = 120;
+const SEARCH_SUGGEST_DEBOUNCE_MS = 120;
 const MIN_RELIABLE_EPISODE_VOTES = 5;
 const CINEMA_SOUND_KEY = 'cinemaSoundsEnabled';
 
 const content = document.getElementById('content');
 const statusText = document.getElementById('statusText');
 const searchInput = document.getElementById('searchInput');
+const librarySearchControl = document.getElementById('librarySearchControl');
+const librarySearchSuggestions = document.getElementById('librarySearchSuggestions');
 const movieNightBtn = document.getElementById('movieNightBtn');
 const suggestionBtn = document.getElementById('suggestionBtn');
 const mobileFiltersWrap = document.querySelector('.mobile-filters');
 const mobileGenreFilter = document.getElementById('mobileGenreFilter');
 const mobileSortFilter = document.getElementById('mobileSortFilter');
+const watchStatusFilter = document.getElementById('watchStatusFilter');
 const homeBtn = document.getElementById('homeBtn');
 const mobileNav = document.getElementById('mobileNav');
 
@@ -42,12 +45,20 @@ const playerStatus = document.getElementById('playerStatus');
 const PLAYER_CONTROLS_HIDE_MS = 2200;
 
 let libraryItems = [];
-let currentView = 'home';
-let searchQuery = '';
+const initialRoute = MyFlixRoutes.read(location, history.state);
+let searchQuery = initialRoute.query;
+let currentView = initialRoute.view;
 let detailState = null;
+let routeError = null;
+let renderedPageKey = null;
+let pageRevealAnimation = null;
 let selectedGenreFilter = 'all';
 let selectedSort = 'default';
-let searchRenderTimer = null;
+let selectedWatchFilter = 'all';
+let watchFilterOwner = null;
+let searchSuggestTimer = null;
+let searchSuggestionEntries = [];
+let searchSuggestionIndex = -1;
 let currentUser = null;
 let allowSignup = true;
 let currentPlayerItem = null;
@@ -69,6 +80,7 @@ let automaticFallbackAttempted = false;
 const movieDetailCache = new Map();
 const showDetailCache = new Map();
 const episodeDetailCache = new Map();
+const railObserverCleanups = new Set();
 const allowedSubtitleSizes = new Set(['16px', '20px', '24px']);
 const GENRE_ID_TO_NAME = new Map([
   [28, 'Action'],
@@ -182,6 +194,8 @@ function ensureCinemaTransition(parent = document.body) {
 }
 
 async function runCinemaTransition(action, mode = 'page') {
+  if (mode === 'page') return action();
+  if (window.MyFlixThemes.current.id !== 'electric-lounge') return action();
   if (prefersReducedMotion() || cinemaTransitionActive) return action();
   cinemaTransitionActive = true;
   const overlay = ensureCinemaTransition(document.body);
@@ -214,6 +228,22 @@ function requestPlayerFullscreen() {
 }
 
 async function beginPlayback(action) {
+  if (window.Midnight?.interactive()) {
+    Midnight.skipArrival();
+    if (!Midnight.mounted) {
+      detailState = null;
+      currentView = 'home';
+      searchQuery = '';
+      searchInput.value = '';
+      renderCurrentView();
+    }
+    action();
+    return;
+  }
+  if (window.MyFlixThemes.current.id !== 'electric-lounge') {
+    action();
+    return;
+  }
   if (isMobileLayout()) {
     action();
     return;
@@ -391,6 +421,12 @@ function setPlayerStatus(message, isError = false) {
   if (!playerStatus) return;
   playerStatus.textContent = message || '';
   playerStatus.classList.toggle('error', !!isError);
+  const loading = document.getElementById('playerLoading');
+  if (loading) {
+    const busy = !isError && /loading|prepar|generat|still trying|checking/i.test(message || '');
+    loading.classList.toggle('hidden', !busy);
+    loading.querySelector('span').textContent = message || 'Loading video...';
+  }
 }
 
 function normalize(text) {
@@ -646,6 +682,8 @@ function createPeopleGroup(label, people = [], fallback = 'Unknown') {
       portrait.className = 'details-person-portrait';
       portrait.src = `https://image.tmdb.org/t/p/w185${person.profile_path}`;
       portrait.alt = '';
+      portrait.width = 38;
+      portrait.height = 48;
       portrait.loading = 'lazy';
       chip.classList.add('has-portrait');
       chip.appendChild(portrait);
@@ -695,6 +733,7 @@ function getShowGroups() {
         rating: Number.isFinite(item.rating) ? item.rating : null,
         runtime: Number.isFinite(item.runtime) ? item.runtime : null,
         metadataLocked: !!item.metadataLocked,
+        staffPickOrder: Number.isInteger(item.staffPickOrder) ? item.staffPickOrder : null,
         genreNames: [],
         episodes: [],
       });
@@ -832,12 +871,144 @@ function refreshMobileGenreOptions() {
 }
 
 function matchesSearch(strings) {
-  if (!searchQuery) return true;
-  const q = searchQuery.toLowerCase();
-  return strings.some((value) => String(value || '').toLowerCase().includes(q));
+  return currentView !== 'search' || LibrarySearch.matches(strings, searchQuery);
 }
 
-function createCard({ title, subtitle, poster, onClick, hasCc = false, badges = [] }) {
+function matchesWatchStatus(item, group = null) {
+  if (!currentUser || currentView === 'home' || selectedWatchFilter === 'all') return true;
+  const watched = group ? group.episodes.length > 0 && group.episodes.every((episode) => getWatchPercent(episode) >= 100) : getWatchPercent(item) >= 100;
+  return selectedWatchFilter === 'watched' ? watched : !watched;
+}
+
+function closeLibrarySuggestions() {
+  clearTimeout(searchSuggestTimer);
+  librarySearchSuggestions.hidden = true;
+  librarySearchSuggestions.replaceChildren();
+  searchSuggestionEntries = [];
+  searchSuggestionIndex = -1;
+  searchInput.setAttribute('aria-expanded', 'false');
+  searchInput.removeAttribute('aria-activedescendant');
+}
+
+function setLibraryLocation(view, query, push = false) {
+  const url = new URL(location.href);
+  url.pathname = MyFlixRoutes.pagePath(view, location.pathname);
+  url.hash = '';
+  if (view === 'search' && query) url.searchParams.set('q', query);
+  else url.searchParams.delete('q');
+  const changed = url.href !== location.href;
+  history[push && changed ? 'pushState' : 'replaceState'](browseHistoryState(view, query), '', url);
+}
+
+function browseHistoryState(view = currentView, query = searchQuery) {
+  return { myflixView: view, myflixQuery: query, myflixOwner: currentUser?.id || 'guest',
+    myflixFilters: { genre: selectedGenreFilter, sort: selectedSort, watch: selectedWatchFilter } };
+}
+
+function setDetailLocation(type, record) {
+  const path = MyFlixRoutes.detailPath(type, record.id, record.title || record.name, location.pathname);
+  if (path === location.pathname && !location.search) return;
+  if (!detailState && !routeError) setLibraryLocation(currentView, searchQuery);
+  history.pushState({ ...browseHistoryState(), myflixCanGoBack: true }, '', path);
+}
+
+function closeDetails() {
+  if (history.state?.myflixCanGoBack) { history.back(); return; }
+  navigateLibrary(currentView);
+}
+
+async function applyBrowserLocation() {
+  const route = MyFlixRoutes.read(location, history.state);
+  currentView = route.view; searchQuery = route.query; searchInput.value = searchQuery;
+  detailState = null; routeError = null;
+  const filters = history.state?.myflixOwner === (currentUser?.id || 'guest') && history.state?.myflixFilters;
+  if (filters) {
+    selectedGenreFilter = filters.genre || 'all'; selectedSort = filters.sort || 'default';
+    selectedWatchFilter = currentUser ? filters.watch || 'all' : 'all';
+    mobileGenreFilter.value = selectedGenreFilter; mobileSortFilter.value = selectedSort; watchStatusFilter.value = selectedWatchFilter;
+  }
+  if (route.type) {
+    const record = route.type === 'movie' ? getMovieItems().find((item) => item.id === route.id)
+      : getShowGroups().find((group) => group.id === route.id);
+    if (record) {
+      const path = MyFlixRoutes.detailPath(route.type, record.id, record.title || record.name, location.pathname);
+      history.replaceState({ ...browseHistoryState(), myflixCanGoBack: !!history.state?.myflixCanGoBack }, '', path);
+      return route.type === 'movie' ? openMovieDetails(record, false) : openShowDetails(record, false);
+    }
+    routeError = route.type;
+  }
+  renderCurrentView();
+}
+
+function navigateLibrary(view) {
+  if (!detailState && !routeError) setLibraryLocation(currentView, searchQuery);
+  detailState = null;
+  routeError = null;
+  currentView = view;
+  searchQuery = '';
+  searchInput.value = '';
+  if (view === 'home') {
+    selectedGenreFilter = 'all'; selectedSort = 'default'; selectedWatchFilter = 'all';
+    watchStatusFilter.value = 'all';
+    mobileGenreFilter.value = 'all'; mobileSortFilter.value = 'default';
+  }
+  setLibraryLocation(view, '', true);
+  renderCurrentView();
+  document.querySelector('.main').scrollTop = 0;
+  window.scrollTo(0, 0);
+}
+
+function submitLibrarySearch() {
+  const query = searchInput.value.trim();
+  closeLibrarySuggestions();
+  if (!query) {
+    if (currentView === 'search') navigateLibrary('home');
+    return;
+  }
+  if (!detailState && !routeError) setLibraryLocation(currentView, searchQuery);
+  setLibraryLocation('search', query, true);
+  searchQuery = query;
+  detailState = null;
+  routeError = null;
+  currentView = 'search';
+  selectedGenreFilter = 'all'; selectedSort = 'default'; selectedWatchFilter = 'all';
+  watchStatusFilter.value = 'all';
+  mobileGenreFilter.value = 'all'; mobileSortFilter.value = 'default';
+  renderCurrentView();
+  document.querySelector('.main').scrollTop = 0;
+  window.scrollTo(0, 0);
+  const heading = content.querySelector('h1');
+  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+}
+
+function showLibrarySuggestions() {
+  closeLibrarySuggestions();
+  const query = searchInput.value.trim();
+  if (!query || librarySearchControl.hidden || document.activeElement !== searchInput) return;
+  const entries = [...getMovieItems().map((item) => ThemeLayouts.describe(item)), ...getShowGroups().map((group) => ThemeLayouts.describe(null, group))];
+  searchSuggestionEntries = entries.filter((entry) => LibrarySearch.matches([entry.title], query))
+    .sort((a, b) => LibrarySearch.rank(a.title, query) - LibrarySearch.rank(b.title, query) || a.title.localeCompare(b.title)).slice(0, 6);
+  searchSuggestionEntries.forEach((entry, index) => {
+    const option = document.createElement('button');
+    option.type = 'button'; option.className = 'library-search-option'; option.id = `library-suggestion-${index}`;
+    option.setAttribute('role', 'option'); option.setAttribute('aria-selected', 'false');
+    const poster = document.createElement('img'); poster.src = entry.poster || ''; poster.alt = ''; poster.width = 36; poster.height = 54;
+    poster.addEventListener('error', () => { poster.style.visibility = 'hidden'; }, { once: true });
+    const copy = document.createElement('span'); copy.className = 'library-search-copy';
+    const title = document.createElement('strong'); title.textContent = entry.title;
+    const meta = document.createElement('small'); meta.textContent = [entry.group ? 'TV Show' : 'Movie', entry.year, entry.duration].filter(Boolean).join(' / ');
+    copy.append(title, meta); option.append(poster, copy);
+    option.addEventListener('click', () => { closeLibrarySuggestions(); runCinemaTransition(entry.open, 'page'); });
+    librarySearchSuggestions.append(option);
+  });
+  const hint = document.createElement('p'); hint.className = 'library-search-hint';
+  hint.textContent = searchSuggestionEntries.length ? 'Press Enter to see all matching titles.' : 'No matching titles in your library. Press Enter to view results.';
+  librarySearchSuggestions.append(hint);
+  librarySearchSuggestions.hidden = false;
+  searchInput.setAttribute('aria-expanded', 'true');
+}
+
+function createCard({ title, subtitle, poster, onClick, hasCc = false, badges = [], showGroup = null }) {
   const card = document.createElement('article');
   card.className = 'card electric-media-card';
   card.tabIndex = 0;
@@ -892,6 +1063,7 @@ function createCard({ title, subtitle, poster, onClick, hasCc = false, badges = 
   meta.appendChild(titleNode);
   if (subtitle) meta.appendChild(subNode);
   posterWrap.insertBefore(img, posterWrap.firstChild);
+  if (window.MyFlixThemes.current.id === 'video-store') VideoStore.decoratePosterFrame(posterWrap, img, title, showGroup);
   card.appendChild(light);
   card.appendChild(posterWrap);
   if (statusRow.childElementCount) card.appendChild(statusRow);
@@ -1069,7 +1241,7 @@ function applyLocalWatchProgress(mediaId, watchProgress) {
       ? { ...item, watchProgress }
       : item
   ));
-  if (!detailState) {
+  if (!detailState && !window.Midnight?.playing) {
     scheduleRenderCurrentView();
   }
 }
@@ -1175,9 +1347,7 @@ function createShelf(titleText, body, options = {}) {
     seeAll.className = 'home-see-all';
     seeAll.textContent = `See All ${titleText}`;
     seeAll.addEventListener('click', () => {
-      currentView = options.view;
-      detailState = null;
-      renderCurrentView();
+      navigateLibrary(options.view);
     });
     actions.appendChild(seeAll);
   }
@@ -1210,8 +1380,10 @@ function createShelf(titleText, body, options = {}) {
       const observer = new ResizeObserver(updateRailButtons);
       observer.observe(body);
       observer.observe(shelf);
+      railObserverCleanups.add(() => observer.disconnect());
     } else {
       window.addEventListener('resize', updateRailButtons, { passive: true });
+      railObserverCleanups.add(() => window.removeEventListener('resize', updateRailButtons));
     }
   }
   header.append(title, actions);
@@ -1332,17 +1504,10 @@ function renderHome() {
   let movies = getMovieItems();
   let shows = getShowGroups();
 
-  movies = movies.filter((item) => matchesSearch([item.title, item.name]));
-  shows = shows.filter((group) => matchesSearch([group.name]));
+  movies = movies.filter((item) => matchesSearch([item.title, item.name]) && matchesWatchStatus(item));
+  shows = shows.filter((group) => matchesSearch([group.name]) && matchesWatchStatus(null, group));
 
-  if (selectedGenreFilter !== 'all') {
-    movies = movies.filter((item) => getGenresFromItem(item).includes(selectedGenreFilter));
-    shows = shows.filter((group) => getGenresFromGroup(group).includes(selectedGenreFilter));
-  }
-
-  movies = applySortToMovies(movies);
-  shows = applySortToShows(shows);
-
+  if (ThemeLayouts.render('home', movies, shows)) return;
   content.appendChild(createShelf('Now Showing', renderFeaturedHero(movies, shows), { featured: true }));
   renderContinueWatching();
 
@@ -1388,11 +1553,16 @@ function renderHome() {
 function renderMovies() {
   content.innerHTML = '';
   let movies = getMovieItems();
-  movies = movies.filter((item) => matchesSearch([item.title, item.name]));
+  movies = movies.filter((item) => matchesSearch([item.title, item.name]) && matchesWatchStatus(item));
   if (selectedGenreFilter !== 'all') {
     movies = movies.filter((item) => getGenresFromItem(item).includes(selectedGenreFilter));
   }
   movies = applySortToMovies(movies);
+  if (ThemeLayouts.render('movies', movies, [])) return;
+  if (!movies.length) {
+    const empty = document.createElement('p'); empty.className = 'theme-empty'; empty.textContent = 'No matching movies. Try another genre or watch status.';
+    content.append(empty); statusText.textContent = ''; return;
+  }
   const grid = createGrid();
 
   movies.forEach((item) => {
@@ -1418,11 +1588,16 @@ function renderMovies() {
 function renderShows() {
   content.innerHTML = '';
   let shows = getShowGroups();
-  shows = shows.filter((group) => matchesSearch([group.name]));
+  shows = shows.filter((group) => matchesSearch([group.name]) && matchesWatchStatus(null, group));
   if (selectedGenreFilter !== 'all') {
     shows = shows.filter((group) => getGenresFromGroup(group).includes(selectedGenreFilter));
   }
   shows = applySortToShows(shows);
+  if (ThemeLayouts.render('shows', [], shows)) return;
+  if (!shows.length) {
+    const empty = document.createElement('p'); empty.className = 'theme-empty'; empty.textContent = 'No matching shows. Try another genre or watch status.';
+    content.append(empty); statusText.textContent = ''; return;
+  }
   const grid = createGrid();
 
   shows.forEach((group) => {
@@ -1440,6 +1615,36 @@ function renderShows() {
   });
 
   content.appendChild(grid);
+  statusText.textContent = '';
+}
+
+function renderSearchResults() {
+  content.replaceChildren();
+  const movies = applySortToMovies(getMovieItems().filter((item) => matchesSearch([item.title, item.name]) && matchesWatchStatus(item) && (selectedGenreFilter === 'all' || getGenresFromItem(item).includes(selectedGenreFilter))));
+  const shows = applySortToShows(getShowGroups().filter((group) => matchesSearch([group.name]) && matchesWatchStatus(null, group) && (selectedGenreFilter === 'all' || getGenresFromGroup(group).includes(selectedGenreFilter))));
+  if (ThemeLayouts.render('search', movies, shows)) return;
+  const heading = document.createElement('header'); heading.className = 'search-results-heading';
+  const title = document.createElement('h1'); title.textContent = `Results for \u201c${searchQuery}\u201d`;
+  const total = movies.length + shows.length;
+  const count = document.createElement('p'); count.textContent = `${total} matching ${total === 1 ? 'title' : 'titles'}`;
+  heading.append(title, count); content.append(heading);
+  if (!movies.length && !shows.length) {
+    const empty = document.createElement('p'); empty.className = 'theme-empty'; empty.textContent = 'No matching titles. Try a different search or genre.'; content.append(empty);
+  }
+  for (const [label, items, isShow] of [['Movies', movies, false], ['TV Shows', shows, true]]) {
+    if (!items.length) continue;
+    const grid = createGrid();
+    items.forEach((item) => {
+      const card = createCard({ title: isShow ? item.name : item.title || item.name, subtitle: '', poster: buildPosterUrl(item.posterPath),
+        badges: isShow ? getShowQualityTags(item) : item.qualityTags || [],
+        hasCc: isShow ? item.episodes.some((episode) => episode.subtitles?.length) : !!item.subtitles?.length,
+        onClick: () => isShow ? openShowDetails(item) : openMovieDetails(item) });
+      const percent = isShow ? getShowWatchPercent(item) : getWatchPercent(item);
+      if (percent > 0 && percent < 100) addCardProgress(card, percent);
+      grid.append(card);
+    });
+    content.append(createShelf(label, grid));
+  }
   statusText.textContent = '';
 }
 
@@ -1467,7 +1672,11 @@ function renderSettings() {
   heading.className = 'lounge-page-heading';
   heading.innerHTML = '<h2>Settings</h2><p>Choose how MyFlix behaves when you watch.</p>';
   const panel = document.createElement('div');
-  panel.className = 'settings-card cinema-control-panel';
+  panel.className = 'settings-card cinema-control-panel playback-preferences-panel';
+  if (MyFlixThemes.current.id === 'video-store') {
+    const title = document.createElement('h3'); title.className = 'store-panel-title'; title.textContent = 'Playback preferences';
+    panel.append(title);
+  }
   panel.appendChild(buildPreferenceToggle('Cinema sound effects', getCinemaSoundsEnabled(), setCinemaSoundsEnabled));
 
   const subtitleRow = document.createElement('label');
@@ -1476,6 +1685,7 @@ function renderSettings() {
   subtitleLabel.textContent = 'Default subtitle size';
   const subtitleSelect = document.createElement('select');
   subtitleSelect.className = 'mobile-select';
+  subtitleSelect.setAttribute('aria-label', 'Default subtitle size');
   [['16px', 'Small'], ['20px', 'Medium'], ['24px', 'Large']].forEach(([value, label]) => {
     const option = document.createElement('option');
     option.value = value;
@@ -1486,9 +1696,73 @@ function renderSettings() {
   subtitleSelect.addEventListener('change', () => setSubtitleFontSize(subtitleSelect.value));
   subtitleRow.append(subtitleLabel, subtitleSelect);
   panel.appendChild(subtitleRow);
-  page.append(heading, panel);
+  page.append(heading, createAppearancePanel(), panel);
   if (currentUser?.isAdmin) page.appendChild(createAdminScanPanel());
   content.appendChild(page);
+}
+
+function createAppearancePanel() {
+  const panel = document.createElement('section');
+  panel.className = 'appearance-panel';
+  const heading = document.createElement('h3');
+  heading.id = 'appearanceHeading';
+  heading.textContent = 'Appearance';
+  const hint = document.createElement('p');
+  hint.textContent = currentUser ? 'Your theme is remembered for your account on this browser.' : 'Your theme is remembered for guest browsing on this device.';
+  const group = document.createElement('div');
+  group.className = 'theme-picker';
+  group.setAttribute('role', 'radiogroup');
+  group.setAttribute('aria-labelledby', heading.id);
+  window.MyFlixThemes.themes.forEach((theme) => {
+    const label = document.createElement('label');
+    label.className = 'theme-choice';
+    label.dataset.choice = theme.id;
+    const input = document.createElement('input');
+    input.type = 'radio';
+    input.name = 'app-theme';
+    input.value = theme.id;
+    input.checked = theme.id === window.MyFlixThemes.current.id;
+    const swatches = document.createElement('span');
+    swatches.className = 'theme-choice-swatches';
+    swatches.setAttribute('aria-hidden', 'true');
+    theme.colors.forEach((color) => {
+      const swatch = document.createElement('i');
+      swatch.style.backgroundColor = color;
+      swatches.append(swatch);
+    });
+    const name = document.createElement('strong');
+    name.textContent = theme.name;
+    const description = document.createElement('span');
+    description.className = 'theme-choice-description';
+    description.textContent = theme.description;
+    input.addEventListener('change', () => {
+      window.MyFlixThemes.select(theme.id);
+      renderCurrentView();
+      document.querySelector(`[data-choice="${theme.id}"] input`)?.focus();
+    });
+    label.append(input, swatches, name, description);
+    group.append(label);
+  });
+  panel.append(heading, hint, group);
+  if (window.MyFlixThemes.current.id === 'midnight') {
+    const renderingLabel = document.createElement('label');
+    renderingLabel.className = 'appearance-drivein-mode';
+    renderingLabel.append('Drive-in rendering ');
+    const rendering = document.createElement('select');
+    rendering.setAttribute('aria-label', 'Drive-in rendering');
+    for (const [value, title] of [['interactive', 'Interactive'], ['simple', 'Simplified']]) {
+      const option = document.createElement('option');
+      option.value = value; option.textContent = title; rendering.append(option);
+    }
+    rendering.value = MyFlixThemes.driveInMode;
+    rendering.addEventListener('change', () => { MyFlixThemes.driveInMode = rendering.value; });
+    renderingLabel.append(rendering); panel.append(renderingLabel);
+    const note = document.createElement('p');
+    note.className = 'appearance-note';
+    note.textContent = 'An interactive seated-car view on desktop. Phones and unsupported devices use a lighter, static drive-in.';
+    panel.append(note);
+  }
+  return panel;
 }
 
 function getUserDisplayName() {
@@ -1593,7 +1867,7 @@ function createViewingStatsPanel() {
   heading.innerHTML = '<small>Your screening history</small><h2>Viewing Statistics</h2>';
   const grid = document.createElement('div');
   grid.className = 'viewing-stats-grid';
-  grid.innerHTML = '<p class="account-copy">Calculating your viewing history...</p>';
+  grid.append(MyFlixUI.skeleton('stats', 4, 'Loading viewing statistics'));
   section.append(heading, grid);
   const userId = currentUser?.id;
   apiRequest('/api/account/stats').then(({ stats }) => {
@@ -1619,11 +1893,13 @@ function createViewingStatsPanel() {
 function renderAccount() {
   content.innerHTML = '';
   statusText.textContent = currentUser ? '' : 'Sign in to sync progress';
+  const page = document.createElement('section'); page.className = 'account-lounge-page'; content.append(page);
 
   const pageHeading = document.createElement('div');
   pageHeading.className = 'lounge-page-heading';
   pageHeading.innerHTML = '<small>Electric Lounge Membership</small><h2>Account</h2><p>Your private collection, viewing progress and membership controls.</p>';
-  content.appendChild(pageHeading);
+  if (window.MyFlixThemes.current.id !== 'electric-lounge') pageHeading.querySelector('small').textContent = 'Your MyFlix membership';
+  page.appendChild(pageHeading);
 
   const card = document.createElement('div');
   card.className = 'settings-card account-card membership-card';
@@ -1676,17 +1952,22 @@ function renderAccount() {
     editBtn.className = 'solid-btn';
     editBtn.textContent = 'Edit Profile';
     editBtn.addEventListener('click', () => {
+      const editingUserId = currentUser.id;
       const form = document.createElement('form');
       form.className = 'profile-name-editor';
       const firstName = document.createElement('input');
       firstName.className = 'profile-name-input';
       firstName.value = currentUser.firstName || '';
       firstName.placeholder = 'First name';
+      firstName.setAttribute('aria-label', 'First name');
+      firstName.autocomplete = 'given-name';
       firstName.maxLength = 80;
       const lastName = document.createElement('input');
       lastName.className = 'profile-name-input';
       lastName.value = currentUser.lastName || '';
       lastName.placeholder = 'Last name';
+      lastName.setAttribute('aria-label', 'Last name');
+      lastName.autocomplete = 'family-name';
       lastName.maxLength = 80;
       const message = document.createElement('span');
       message.className = 'profile-edit-message';
@@ -1698,7 +1979,7 @@ function renderAccount() {
       cancel.className = 'ghost-btn';
       cancel.type = 'button';
       cancel.textContent = 'Cancel';
-      cancel.addEventListener('click', renderAccount);
+      cancel.addEventListener('click', renderCurrentView);
       form.append(firstName, lastName, message);
       save.addEventListener('click', async () => {
         save.disabled = true;
@@ -1708,10 +1989,14 @@ function renderAccount() {
             method: 'PATCH',
             body: { firstName: firstName.value, lastName: lastName.value },
           });
+          if (!form.isConnected || currentUser?.id !== editingUserId) return;
           currentUser = result.user;
-          renderAccount();
+          renderCurrentView();
         } catch (err) {
+          if (!form.isConnected || currentUser?.id !== editingUserId) return;
           const fields = err.payload?.fieldErrors || {};
+          firstName.classList.toggle('has-error', !!fields.firstName);
+          lastName.classList.toggle('has-error', !!fields.lastName);
           message.textContent = fields.firstName || fields.lastName || err.message || 'Could not update profile.';
           save.disabled = false;
         }
@@ -1742,13 +2027,12 @@ function renderAccount() {
     card.appendChild(actions);
   }
 
-  content.appendChild(card);
+  if (MyFlixThemes.current.id === 'video-store') VideoStore.decorateMembership(card);
+  page.appendChild(card);
 
   if (!currentUser) {
     return;
   }
-
-  content.appendChild(createViewingStatsPanel());
 
   const favoriteMovies = getMovieItems().filter((item) => isMovieFavorite(item));
   const favoriteShows = getShowGroups().filter((group) => isShowFavorite(group));
@@ -1756,13 +2040,28 @@ function renderAccount() {
   const heading = document.createElement('h2');
   heading.className = 'section-title account-collection-title';
   heading.textContent = 'Your Framed Collection';
-  content.appendChild(heading);
+  const collection = document.createElement('section'); collection.className = 'account-collection-section';
+  const collectionHeading = document.createElement('header'); collectionHeading.className = 'account-collection-heading';
+  collectionHeading.append(heading); collection.append(collectionHeading); page.append(collection);
+  if (MyFlixThemes.current.id === 'video-store') {
+    const count = document.createElement('span'); count.className = 'store-collection-count';
+    const total = favoriteMovies.length + favoriteShows.length;
+    count.textContent = `${total} saved ${total === 1 ? 'title' : 'titles'}`;
+    collectionHeading.append(count);
+  }
 
   if (!favoriteMovies.length && !favoriteShows.length) {
     const empty = document.createElement('p');
-    empty.className = 'account-copy';
+    empty.className = 'account-copy account-collection-empty';
     empty.textContent = 'No favorites yet. Tap the heart on a movie or show to save it here.';
-    content.appendChild(empty);
+    collection.appendChild(empty);
+    page.appendChild(createViewingStatsPanel());
+    return;
+  }
+
+  if (MyFlixThemes.current.id === 'video-store') {
+    VideoStore.renderCollection(collection, favoriteMovies, favoriteShows);
+    page.appendChild(createViewingStatsPanel());
     return;
   }
 
@@ -1781,6 +2080,7 @@ function renderAccount() {
   favoriteShows.forEach((group) => {
     grid.appendChild(createCard({
       title: group.name,
+      showGroup: group,
       subtitle: '',
       poster: buildPosterUrl(group.posterPath),
       hasCc: group.episodes.some((episode) => Array.isArray(episode.subtitles) && episode.subtitles.length > 0),
@@ -1788,7 +2088,8 @@ function renderAccount() {
     }));
   });
 
-  content.appendChild(grid);
+  collection.appendChild(grid);
+  page.appendChild(createViewingStatsPanel());
 }
 
 function createAdminScanPanel() {
@@ -1802,11 +2103,15 @@ function createAdminScanPanel() {
   copy.textContent = 'Manage the server catalog without changing or writing to your media files.';
   const stats = document.createElement('div');
   stats.className = 'admin-stat-grid';
+  stats.append(MyFlixUI.skeleton('stats', 4, 'Loading library totals'));
+  stats.setAttribute('aria-label', 'Library totals');
   const status = document.createElement('p');
   status.className = 'account-copy';
+  status.setAttribute('role', 'status');
   status.textContent = 'Checking scan status...';
   const metadataStatus = document.createElement('p');
   metadataStatus.className = 'account-copy';
+  metadataStatus.setAttribute('role', 'status');
   metadataStatus.textContent = 'Checking metadata status...';
   const actions = document.createElement('div');
   actions.className = 'account-actions admin-library-actions';
@@ -1858,6 +2163,7 @@ function createAdminScanPanel() {
       return { scanRunning: !!scan.running, metadataRunning: !!metadata.running };
     } catch (err) {
       status.textContent = 'Server library status is unavailable.';
+      metadataStatus.textContent = 'Open the dashboard to check the server connection.';
       scanButton.disabled = false;
       metadataButton.disabled = false;
       return { scanRunning: false, metadataRunning: false };
@@ -1897,7 +2203,9 @@ function createAdminScanPanel() {
     }
   });
   actions.append(dashboardButton, scanButton, metadataButton, catalogButton, markersButton);
-  panel.append(heading, copy, stats, actions, status, metadataStatus);
+  const statusPanel = document.createElement('div'); statusPanel.className = 'admin-library-status';
+  statusPanel.append(status, metadataStatus);
+  panel.append(heading, copy, stats, actions, statusPanel);
   refreshStatus();
   return panel;
 }
@@ -1946,7 +2254,7 @@ async function openCatalogManager() {
   const openSections = new Set();
   const render = async () => {
     const scrollTop = body.scrollTop;
-    body.innerHTML = '<p class="admin-tool-status">Loading catalog...</p>';
+    body.replaceChildren(MyFlixUI.skeleton('settings', 3, 'Loading catalog management'));
     try {
       const result = await apiRequest('/api/admin/library/manage');
       const library = result.library || { movies: [], shows: [] };
@@ -2381,6 +2689,11 @@ async function loadSessionUser() {
   } catch (err) {
     currentUser = null;
   }
+  window.MyFlixThemes.useAccount(currentUser);
+  const owner = currentUser ? `user:${currentUser.id}` : 'guest';
+  if (owner !== watchFilterOwner) {
+    watchFilterOwner = owner; selectedWatchFilter = 'all'; watchStatusFilter.value = 'all';
+  }
 }
 
 async function loadLibrary({ render = true } = {}) {
@@ -2396,20 +2709,33 @@ async function loadLibrary({ render = true } = {}) {
     if (render) {
       renderCurrentView();
     }
+    return true;
   } catch (err) {
     statusText.textContent = 'Could not load library from server.';
-    content.innerHTML = '';
+    content.removeAttribute('aria-busy');
+    content.replaceChildren(MyFlixUI.state('Could not load your library', 'Check your server connection and try again. Your saved account data has not been changed.', 'Try again', () => refreshSessionAndLibrary()));
+    return false;
   }
 }
 
 async function refreshSessionAndLibrary({ goHome = false } = {}) {
+  railObserverCleanups.forEach((cleanup) => cleanup()); railObserverCleanups.clear();
+  const route = MyFlixRoutes.read(location, history.state);
+  libraryItems = [];
+  detailState = null;
+  movieDetailCache.clear(); showDetailCache.clear(); episodeDetailCache.clear();
+  content.setAttribute('aria-busy', 'true');
+  content.replaceChildren(MyFlixUI.skeleton(route.type ? 'detail' : ['account', 'settings'].includes(route.view) ? route.view : 'catalog'));
   await loadSessionUser();
-  await loadLibrary({ render: false });
+  if (!await loadLibrary({ render: false })) return;
   if (goHome) {
     currentView = 'home';
     detailState = null;
+    routeError = null;
+    setLibraryLocation('home', '');
   }
-  renderCurrentView();
+  await applyBrowserLocation();
+  content.removeAttribute('aria-busy');
 }
 
 async function fetchMovieDetails(item) {
@@ -2681,7 +3007,7 @@ function openMetadataFixDialog(targetType, target) {
 
   const loadResults = async () => {
     setBusy(true, 'Searching the TMDB catalogue...');
-    results.replaceChildren();
+    results.replaceChildren(MyFlixUI.skeleton('posters', 4, 'Searching metadata'));
     try {
       const response = await apiGet('/api/admin/metadata/search', {
         type: targetType,
@@ -2689,6 +3015,7 @@ function openMetadataFixDialog(targetType, target) {
         q: input.value.trim(),
       });
       const candidates = response?.results || [];
+      results.replaceChildren();
       message.textContent = candidates.length
         ? 'Choose the exact title. Your selection will be locked against automatic scans.'
         : 'No candidates were found. Try a shorter title or include the release year.';
@@ -2732,6 +3059,7 @@ function openMetadataFixDialog(targetType, target) {
         results.appendChild(card);
       }
     } catch (err) {
+      results.replaceChildren();
       message.textContent = err.message || 'TMDB search failed.';
     } finally {
       searchButton.disabled = false;
@@ -2866,11 +3194,12 @@ function openPosterDialog(targetType, target) {
     dialog.classList.remove('is-compact');
     dialog.classList.add('has-results');
     message.textContent = 'Loading TMDB posters...';
-    results.replaceChildren();
+    results.replaceChildren(MyFlixUI.skeleton('posters', 4, 'Loading available posters'));
     try {
       const mediaPath = targetType === 'show' ? 'tv' : 'movie';
       const payload = await apiGet(`/api/tmdb/${mediaPath}/${tmdbId}/images`);
       const posters = (payload?.posters || []).filter((poster) => poster?.file_path).slice(0, 24);
+      results.replaceChildren();
       if (!posters.length) message.textContent = 'No alternate posters were found.';
       else message.textContent = 'Select a poster to use for this account.';
       posters.forEach((poster) => {
@@ -2892,6 +3221,7 @@ function openPosterDialog(targetType, target) {
         results.appendChild(button);
       });
     } catch (err) {
+      results.replaceChildren();
       message.textContent = /route not found/i.test(err.message || '')
         ? 'The server has the older poster API loaded. Restart npm run server, then try again.'
         : (err.message || 'Could not load TMDB posters.');
@@ -2942,10 +3272,7 @@ function renderMovieDetailCard(item, meta) {
   content.innerHTML = '';
   statusText.textContent = '';
 
-  const { actions } = renderDetailHeader('Movie details', () => {
-    detailState = null;
-    renderCurrentView();
-  });
+  const { actions } = renderDetailHeader('Movie details', closeDetails);
   content.appendChild(actions);
 
   const card = document.createElement('article');
@@ -2965,6 +3292,7 @@ function renderMovieDetailCard(item, meta) {
     if (img.naturalWidth && img.naturalHeight) posterFrame.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
   });
   posterFrame.insertBefore(img, posterFrame.firstChild);
+  if (window.MyFlixThemes.current.id === 'video-store') VideoStore.decoratePosterFrame(posterFrame, img, item.title || item.name);
 
   const body = document.createElement('div');
   body.className = 'detail-body';
@@ -3096,16 +3424,14 @@ function renderMovieDetailCard(item, meta) {
   card.appendChild(posterFrame);
   card.appendChild(body);
   content.appendChild(card);
+  if (MyFlixThemes.current.id === 'video-store') VideoStore.decorateDetails(card, item);
 }
 
 function renderShowDetailCard(group, meta) {
   content.innerHTML = '';
   statusText.textContent = '';
 
-  const { actions } = renderDetailHeader('TV show details', () => {
-    detailState = null;
-    renderCurrentView();
-  });
+  const { actions } = renderDetailHeader('TV show details', closeDetails);
   content.appendChild(actions);
 
   const card = document.createElement('article');
@@ -3125,6 +3451,7 @@ function renderShowDetailCard(group, meta) {
     if (img.naturalWidth && img.naturalHeight) posterFrame.style.aspectRatio = `${img.naturalWidth} / ${img.naturalHeight}`;
   });
   posterFrame.insertBefore(img, posterFrame.firstChild);
+  if (window.MyFlixThemes.current.id === 'video-store') VideoStore.decoratePosterFrame(posterFrame, img, group.name, group);
 
   const body = document.createElement('div');
   body.className = 'detail-body';
@@ -3160,7 +3487,8 @@ function renderShowDetailCard(group, meta) {
   const directorGroup = createPeopleGroup('Director', director ? [director] : []);
   const castGroup = createPeopleGroup('Cast', cast);
   const genres = meta?.details?.genres?.map((g) => g.name).join(', ');
-  const seasonCount = meta?.details?.number_of_seasons;
+  const seasonCount = MyFlixThemes.current.id === 'video-store'
+    ? new Set(group.episodes.map((episode) => episode.episode?.season)).size : meta?.details?.number_of_seasons;
 
   const genresLine = document.createElement('p');
   genresLine.className = 'detail-line';
@@ -3198,6 +3526,14 @@ function renderShowDetailCard(group, meta) {
 
   const actionRow = document.createElement('div');
   actionRow.className = 'actions';
+  if (MyFlixThemes.current.id === 'video-store') {
+    const next = getShowContinueState(group)?.episode || group.episodes.find((episode) => episode.available !== false);
+    if (next) {
+      const play = document.createElement('button'); play.className = 'solid-btn details-play-primary';
+      play.innerHTML = `${getPlayerIconSvg('play')}<span>${getShowContinueState(group) ? 'Resume' : 'Play'}</span>`;
+      play.addEventListener('click', () => beginPlayback(() => openPlayer(next))); actionRow.append(play);
+    }
+  }
   if (currentUser) {
     const editPoster = document.createElement('button');
     editPoster.className = 'ghost-btn poster-edit-btn';
@@ -3237,6 +3573,7 @@ function renderShowDetailCard(group, meta) {
   content.appendChild(card);
 
   const episodeHeader = document.createElement('h2');
+  if (MyFlixThemes.current.id === 'video-store') VideoStore.decorateDetails(card, null, group);
   episodeHeader.className = 'section-title';
   episodeHeader.textContent = 'Episodes';
   content.appendChild(episodeHeader);
@@ -3272,10 +3609,15 @@ function renderShowDetailCard(group, meta) {
       thumb.className = 'episode-thumb';
       thumb.alt = `${formatEpisodeLabel(episodeView)} thumbnail`;
       thumb.loading = 'lazy';
+      thumb.style.display = 'none';
 
       const thumbFallback = document.createElement('div');
       thumbFallback.className = 'episode-thumb-fallback';
       thumbFallback.textContent = 'No image';
+      thumb.addEventListener('error', () => {
+        thumb.style.display = 'none';
+        thumbFallback.style.display = '';
+      });
 
       thumbWrap.appendChild(thumb);
       thumbWrap.appendChild(thumbFallback);
@@ -3289,7 +3631,7 @@ function renderShowDetailCard(group, meta) {
 
       const overview = document.createElement('p');
       overview.className = 'episode-overview';
-      overview.textContent = 'Episode details loading...';
+      overview.textContent = episodeView.overview || 'No episode description available.';
 
       const episodeWatchPercent = getWatchPercent(episode);
       let progressWrap = null;
@@ -3322,7 +3664,7 @@ function renderShowDetailCard(group, meta) {
 
       const runtime = document.createElement('span');
       runtime.className = 'episode-runtime';
-      runtime.textContent = '-- min';
+      runtime.textContent = episodeView.runtime ? `${episodeView.runtime} min` : '-- min';
 
       metaBox.appendChild(ratingPlaceholder);
       metaBox.appendChild(runtime);
@@ -3414,27 +3756,37 @@ function renderShowDetailCard(group, meta) {
   content.appendChild(episodeList);
 }
 
-async function openMovieDetails(item) {
-  detailState = { type: 'movie', item, loading: true };
+async function openMovieDetails(item, updateLocation = true) {
+  if (updateLocation) setDetailLocation('movie', item);
+  routeError = null;
+  const request = { type: 'movie', item, loading: true };
+  detailState = request;
   renderCurrentView();
   try {
     const meta = await fetchMovieDetails(item);
+    if (detailState !== request) return;
     detailState = { type: 'movie', item, meta };
     renderCurrentView();
   } catch (err) {
+    if (detailState !== request) return;
     detailState = { type: 'movie', item, meta: null };
     renderCurrentView();
   }
 }
 
-async function openShowDetails(group) {
-  detailState = { type: 'show', group, loading: true };
+async function openShowDetails(group, updateLocation = true) {
+  if (updateLocation) setDetailLocation('show', group);
+  routeError = null;
+  const request = { type: 'show', group, loading: true };
+  detailState = request;
   renderCurrentView();
   try {
     const meta = await fetchShowDetails(group);
+    if (detailState !== request) return;
     detailState = { type: 'show', group, meta };
     renderCurrentView();
   } catch (err) {
+    if (detailState !== request) return;
     detailState = { type: 'show', group, meta: null };
     renderCurrentView();
   }
@@ -3448,28 +3800,72 @@ function updateNavActive() {
 
 function updateSearchVisibility() {
   const hide = currentView === 'account' || currentView === 'settings' || !!detailState;
-  searchInput.style.display = hide ? 'none' : '';
+  librarySearchControl.hidden = hide;
+  watchStatusFilter.disabled = !currentUser;
+  watchStatusFilter.title = currentUser ? 'Watched shows have all imported episodes finished.' : 'Sign in to filter by your watch history.';
   const hideMobileActions = isMobileLayout() && !!detailState;
   movieNightBtn.style.display = hideMobileActions ? 'none' : '';
   suggestionBtn.style.display = hideMobileActions ? 'none' : '';
   if (mobileFiltersWrap) {
-    mobileFiltersWrap.style.display = hide ? 'none' : '';
+    mobileFiltersWrap.hidden = hide || !['movies', 'shows', 'search'].includes(currentView);
   }
 }
 
 function renderCurrentView() {
+  const pageKey = routeError ? `missing:${location.pathname}` : detailState
+    ? `${detailState.type}:${detailState.item?.id || detailState.group?.id}` : `${currentView}:${searchQuery}`;
+  const changed = renderedPageKey !== null && renderedPageKey !== pageKey;
+  renderedPageKey = pageKey;
+  if (changed || prefersReducedMotion()) pageRevealAnimation?.cancel();
+  renderCurrentViewContent();
+  const title = detailState?.item?.title || detailState?.group?.name
+    || ({ home: 'Lobby', movies: 'Movies', shows: 'TV Shows', settings: 'Settings', account: 'Account', search: 'Search' })[currentView];
+  document.title = `${routeError ? 'Title unavailable' : title} | MyFlix`;
+  if (changed && !prefersReducedMotion() && !cinemaTransitionActive && !currentPlayerItem) {
+    pageRevealAnimation = content.animate([{ opacity: .55 }, { opacity: 1 }], { duration: 170, easing: 'ease-out' });
+  }
+}
+
+function renderCurrentViewContent() {
+  closeLibrarySuggestions();
+  if (!detailState && !routeError) {
+    if (currentView !== 'search') { searchQuery = ''; searchInput.value = ''; }
+    setLibraryLocation(currentView, searchQuery);
+  }
+  window.Midnight?.unmount();
+  window.Midnight?.syncChrome();
+  railObserverCleanups.forEach((cleanup) => cleanup());
+  railObserverCleanups.clear();
+  document.body.dataset.view = detailState ? 'details' : currentView;
   updateNavActive();
   updateSearchVisibility();
 
+  if (routeError) {
+    content.replaceChildren(); statusText.textContent = '';
+    const panel = document.createElement('section'); panel.className = 'theme-empty';
+    const title = document.createElement('h1'); title.textContent = 'Title unavailable';
+    const message = document.createElement('p'); message.textContent = 'This title is no longer available in your library.';
+    const back = document.createElement('button'); back.className = 'ghost-btn';
+    back.textContent = routeError === 'show' ? 'Browse TV Shows' : 'Browse Movies';
+    back.addEventListener('click', () => navigateLibrary(routeError === 'show' ? 'shows' : 'movies'));
+    panel.append(title, message, back); content.append(panel); return;
+  }
+
   if (detailState?.type === 'movie') {
     renderMovieDetailCard(detailState.item, detailState.meta);
-    if (detailState.loading) statusText.textContent = 'Loading movie details...';
+    if (detailState.loading) {
+      statusText.textContent = 'Loading movie details...';
+      content.querySelector('.details-meta-grid')?.replaceChildren(MyFlixUI.skeleton('credits', 4, 'Loading cast and details'));
+    }
     return;
   }
 
   if (detailState?.type === 'show') {
     renderShowDetailCard(detailState.group, detailState.meta);
-    if (detailState.loading) statusText.textContent = 'Loading show details...';
+    if (detailState.loading) {
+      statusText.textContent = 'Loading show details...';
+      content.querySelector('.details-meta-grid')?.replaceChildren(MyFlixUI.skeleton('credits', 4, 'Loading cast and details'));
+    }
     return;
   }
 
@@ -3483,6 +3879,10 @@ function renderCurrentView() {
   }
   if (currentView === 'shows') {
     renderShows();
+    return;
+  }
+  if (currentView === 'search') {
+    renderSearchResults();
     return;
   }
   if (currentView === 'settings') {
@@ -3739,6 +4139,9 @@ function startStreamHeartbeat() {
 
 function openPlayer(item) {
   if (!item.streamUrl) return;
+  if (currentPlayerItem && Number.isFinite(player.duration) && player.duration > 0) {
+    saveWatchProgress(currentPlayerItem, player.currentTime, player.duration, false);
+  }
   qualityRequestToken += 1;
   destroyAdaptivePlayback();
   clearStreamHeartbeat();
@@ -3893,6 +4296,8 @@ function openPlayer(item) {
 
   player.load();
   playerView.classList.remove('hidden');
+  setPlayerStatus('Loading video...');
+  window.Midnight?.attachPlayer(item);
   loadPlaybackOptions(item);
   startStreamHeartbeat();
   updatePlayerMarkerActions();
@@ -3905,6 +4310,7 @@ function openPlayer(item) {
 }
 
 function closePlayer() {
+  const wasDriveIn = window.Midnight?.detachPlayer();
   qualityRequestToken += 1;
   if (Number.isFinite(player.duration) && player.duration > 0) {
     if (currentPlayerItem) {
@@ -3948,6 +4354,7 @@ function closePlayer() {
   playerStage.classList.add('controls-visible');
   if (document.fullscreenElement === playerStage) document.exitFullscreen().catch(() => {});
   syncPlayerControls();
+  if (wasDriveIn && !Midnight.disposing) scheduleRenderCurrentView();
 }
 
 function updatePlayerMarkerActions() {
@@ -3996,12 +4403,15 @@ function createLoungeModal(kicker, title) {
 }
 
 function openMovieNight() {
-  const { body, dismiss } = createLoungeModal('Tonight at MyFlix', 'Movie Night Wheel');
+  const { body, dialog, dismiss } = createLoungeModal('Tonight at MyFlix', 'Movie Night Wheel');
+  dialog.classList.add('movie-night-dialog');
   const controls = document.createElement('div');
   controls.className = 'movie-night-filters';
   const type = document.createElement('select');
+  type.setAttribute('aria-label', 'Movie Night title type');
   type.innerHTML = '<option value="all">Movies & shows</option><option value="movie">Movies only</option><option value="show">Shows only</option>';
   const genre = document.createElement('select');
+  genre.setAttribute('aria-label', 'Movie Night genre');
   const genres = Array.from(new Set([
     ...getMovieItems().flatMap(getGenresFromItem),
     ...getShowGroups().flatMap((group) => group.genreNames || []),
@@ -4014,6 +4424,7 @@ function openMovieNight() {
     genre.appendChild(option);
   });
   const runtime = document.createElement('select');
+  runtime.setAttribute('aria-label', 'Movie Night runtime');
   runtime.innerHTML = '<option value="0">Any runtime</option><option value="90">Up to 90 min</option><option value="120">Up to 2 hours</option><option value="150">Up to 2.5 hours</option>';
   const unwatchedLabel = document.createElement('label');
   unwatchedLabel.className = 'movie-night-check';
@@ -4032,13 +4443,18 @@ function openMovieNight() {
   const wheel = document.createElement('button');
   wheel.type = 'button';
   wheel.className = 'movie-night-wheel';
-  wheel.innerHTML = '<span>SPIN</span>';
+  wheel.setAttribute('aria-label', 'Spin for a title');
+  wheel.innerHTML = '<div class="movie-night-wheel-disc" aria-hidden="true"></div><span>SPIN</span>';
   wheelWrap.append(pointer, wheel);
   const result = document.createElement('div');
   result.className = 'movie-night-result';
+  result.setAttribute('aria-live', 'polite');
   const resultPoster = document.createElement('img');
   resultPoster.className = 'movie-night-result-poster hidden';
   resultPoster.alt = '';
+  resultPoster.addEventListener('error', () => {
+    resultPoster.classList.add('hidden'); result.classList.remove('has-poster');
+  });
   const resultContent = document.createElement('div');
   resultContent.className = 'movie-night-result-content';
   const resultCopy = document.createElement('div');
@@ -4053,11 +4469,12 @@ function openMovieNight() {
   body.append(controls, stage);
 
   let chosen = null;
+  let wheelTurns = 0;
   wheel.addEventListener('click', () => {
     if (wheel.classList.contains('spinning')) return;
     let candidates = [
-      ...getMovieItems().map((item) => ({ type: 'movie', title: item.title || item.name, item, poster: buildPosterUrl(item.posterPath), genres: getGenresFromItem(item), runtime: Number(item.runtime) || 0, watched: Number(item.watchProgress?.percent) > 0 })),
-      ...getShowGroups().map((group) => ({ type: 'show', title: group.name, item: group, poster: buildPosterUrl(group.posterPath), genres: group.genreNames || [], runtime: 0, watched: group.episodes.some((episode) => Number(episode.watchProgress?.percent) > 0) })),
+      ...getMovieItems().filter((item) => item.available !== false).map((item) => ({ type: 'movie', title: item.title || item.name, item, poster: buildPosterUrl(item.customPosterTmdbPath || item.posterPath), genres: getGenresFromItem(item), runtime: Number(item.runtime) || 0, watched: Number(item.watchProgress?.percent) > 0 })),
+      ...getShowGroups().filter((group) => group.episodes.some((episode) => episode.available !== false)).map((group) => ({ type: 'show', title: group.name, item: group, poster: buildPosterUrl(group.customPosterPath || group.posterPath), genres: group.genreNames || [], runtime: 0, watched: group.episodes.some((episode) => Number(episode.watchProgress?.percent) > 0) })),
     ];
     if (type.value !== 'all') candidates = candidates.filter((entry) => entry.type === type.value);
     if (genre.value !== 'all') candidates = candidates.filter((entry) => entry.genres.includes(genre.value));
@@ -4072,11 +4489,17 @@ function openMovieNight() {
       return;
     }
     chosen = candidates[Math.floor(Math.random() * candidates.length)];
-    const turns = 5 + Math.random() * 3;
-    wheel.style.setProperty('--wheel-turn', `${turns}turn`);
+    wheelTurns += 5 + Math.random() * 3;
+    wheel.style.setProperty('--wheel-turn', `${wheelTurns}turn`);
     wheel.classList.add('spinning');
+    wheel.setAttribute('aria-disabled', 'true'); wheel.setAttribute('aria-busy', 'true');
+    wheel.querySelector('span').textContent = 'SPINNING';
+    watch.classList.add('hidden');
     window.setTimeout(() => {
+      if (!wheel.isConnected) return;
       wheel.classList.remove('spinning');
+      wheel.removeAttribute('aria-disabled'); wheel.removeAttribute('aria-busy');
+      wheel.querySelector('span').textContent = 'SPIN';
       resultCopy.innerHTML = '';
       const small = document.createElement('small');
       small.textContent = chosen.type === 'movie' ? 'TONIGHT\'S FEATURE' : 'TONIGHT\'S SERIES';
@@ -4172,14 +4595,17 @@ function openSuggestionDialog() {
     openAuthModal('login');
     return;
   }
-  const { body, dismiss } = createLoungeModal('Request desk', 'Suggest a title');
+  const { body, dialog, dismiss } = createLoungeModal('Request desk', 'Suggest a title');
+  dialog.classList.add('suggestion-dialog');
   const form = document.createElement('div');
   form.className = 'suggestion-form';
   const type = document.createElement('select');
+  type.setAttribute('aria-label', 'Suggestion title type');
   type.innerHTML = '<option value="movie">Movie</option><option value="show">TV show</option>';
   const query = document.createElement('input');
   query.type = 'search';
   query.placeholder = 'Title name';
+  query.setAttribute('aria-label', 'Title to suggest');
   query.maxLength = 180;
   const search = document.createElement('button');
   search.type = 'button';
@@ -4195,6 +4621,13 @@ function openSuggestionDialog() {
   const selectedPoster = document.createElement('img');
   selectedPoster.className = 'suggestion-selected-poster';
   selectedPoster.alt = '';
+  const selectedEmpty = document.createElement('div');
+  selectedEmpty.className = 'suggestion-selected-poster suggestion-selected-empty hidden';
+  selectedEmpty.textContent = 'No poster available';
+  const showSelectedEmpty = () => {
+    selectedPoster.classList.add('hidden'); selectedEmpty.classList.remove('hidden');
+  };
+  selectedPoster.addEventListener('error', showSelectedEmpty);
   const selectedPanel = document.createElement('div');
   selectedPanel.className = 'suggestion-selected-panel';
   const selectedHeading = document.createElement('div');
@@ -4215,7 +4648,7 @@ function openSuggestionDialog() {
   submit.className = 'primary-btn suggestion-submit';
   submit.textContent = 'Send suggestion';
   selectedPanel.append(selectedHeading, note, submit);
-  selection.append(selectedPoster, selectedPanel);
+  selection.append(selectedPoster, selectedEmpty, selectedPanel);
   body.append(form, message, results, selection);
   let selected = null;
 
@@ -4224,7 +4657,7 @@ function openSuggestionDialog() {
     if (!searchText) { message.textContent = 'Enter a title first.'; return; }
     search.disabled = true;
     message.textContent = 'Searching TMDB...';
-    results.innerHTML = '';
+    results.replaceChildren(MyFlixUI.skeleton('posters', 4, 'Searching for titles'));
     results.classList.remove('hidden');
     selection.classList.add('hidden');
     selected = null;
@@ -4233,6 +4666,8 @@ function openSuggestionDialog() {
       const routeType = type.value === 'show' ? 'tv' : 'movie';
       const searchResult = await searchSuggestionTitles(routeType, searchText);
       const matches = searchResult.matches;
+      results.replaceChildren();
+      if (!matches.length) results.append(MyFlixUI.state('No matching titles', 'Try fewer words, check the spelling, or try a different title type.'));
       message.textContent = matches.length
         ? (searchResult.broadened ? 'No exact spelling match. These close titles may be what you meant.' : 'Choose the exact version you mean.')
         : 'No matching title was found. Try fewer words or check the spelling.';
@@ -4240,12 +4675,15 @@ function openSuggestionDialog() {
         const button = document.createElement('button');
         button.type = 'button';
         button.className = 'suggestion-result';
+        const fallback = document.createElement('span');
+        fallback.className = 'suggestion-poster-fallback'; fallback.textContent = 'No poster available';
         if (match.poster_path) {
           const image = document.createElement('img');
           image.src = `${TMDB_IMG}${match.poster_path}`;
           image.alt = '';
+          image.addEventListener('error', () => image.replaceWith(fallback), { once: true });
           button.appendChild(image);
-        }
+        } else button.appendChild(fallback);
         const copy = document.createElement('span');
         const heading = document.createElement('strong');
         heading.textContent = match.title || match.name || 'Untitled';
@@ -4266,11 +4704,13 @@ function openSuggestionDialog() {
           selectedTitle.textContent = selected.title;
           selectedMeta.textContent = `${selected.mediaType === 'show' ? 'TV show' : 'Movie'} - ${String(selected.releaseDate || '').slice(0, 4) || 'Year unknown'} - TMDB ${selected.tmdbId}`;
           if (selected.posterPath) {
+            selectedPoster.classList.remove('hidden'); selectedEmpty.classList.add('hidden');
             selectedPoster.src = `${TMDB_IMG}${selected.posterPath}`;
             selectedPoster.alt = `${selected.title} poster`;
           } else {
             selectedPoster.removeAttribute('src');
             selectedPoster.alt = '';
+            showSelectedEmpty();
           }
           results.classList.add('hidden');
           selection.classList.remove('hidden');
@@ -4280,6 +4720,7 @@ function openSuggestionDialog() {
         results.appendChild(button);
       });
     } catch (err) {
+      results.replaceChildren(MyFlixUI.state('Search unavailable', 'The metadata service could not be reached. Please try again.', 'Retry search', () => search.click()));
       message.textContent = err.message || 'TMDB search failed.';
     } finally {
       search.disabled = false;
@@ -4304,15 +4745,43 @@ function openSuggestionDialog() {
   query.addEventListener('keydown', (event) => { if (event.key === 'Enter') search.click(); });
 }
 
-searchInput.addEventListener('input', () => {
-  searchQuery = (searchInput.value || '').trim();
-  if (searchRenderTimer) {
-    clearTimeout(searchRenderTimer);
-  }
-  searchRenderTimer = setTimeout(() => {
-    searchRenderTimer = null;
-    scheduleRenderCurrentView();
-  }, SEARCH_RENDER_DEBOUNCE_MS);
+searchInput.value = searchQuery;
+searchInput.addEventListener('input', (event) => {
+  closeLibrarySuggestions();
+  if (!event.isComposing) searchSuggestTimer = setTimeout(showLibrarySuggestions, SEARCH_SUGGEST_DEBOUNCE_MS);
+});
+searchInput.addEventListener('compositionend', () => { searchSuggestTimer = setTimeout(showLibrarySuggestions, SEARCH_SUGGEST_DEBOUNCE_MS); });
+searchInput.addEventListener('focus', showLibrarySuggestions);
+searchInput.addEventListener('keydown', (event) => {
+  if (event.isComposing) return;
+  if (event.key === 'Enter') {
+    event.preventDefault();
+    const entry = searchSuggestionEntries[searchSuggestionIndex];
+    if (entry) { closeLibrarySuggestions(); runCinemaTransition(entry.open, 'page'); }
+    else submitLibrarySearch();
+  } else if (event.key === 'Escape') {
+    if (!librarySearchSuggestions.hidden) event.preventDefault();
+    closeLibrarySuggestions(); event.stopPropagation();
+  } else if (['ArrowDown', 'ArrowUp'].includes(event.key)) {
+    event.preventDefault();
+    if (librarySearchSuggestions.hidden) showLibrarySuggestions();
+    const count = searchSuggestionEntries.length;
+    if (!count) return;
+    searchSuggestionIndex = searchSuggestionIndex < 0 ? (event.key === 'ArrowDown' ? 0 : count - 1)
+      : (searchSuggestionIndex + (event.key === 'ArrowDown' ? 1 : count - 1)) % count;
+    librarySearchSuggestions.querySelectorAll('[role="option"]').forEach((node, index) => node.setAttribute('aria-selected', String(index === searchSuggestionIndex)));
+    const active = document.getElementById(`library-suggestion-${searchSuggestionIndex}`);
+    searchInput.setAttribute('aria-activedescendant', active.id);
+    active.scrollIntoView({ block: 'nearest' });
+  } else if (event.key === 'Tab') closeLibrarySuggestions();
+});
+document.addEventListener('pointerdown', (event) => { if (!librarySearchControl.contains(event.target)) closeLibrarySuggestions(); });
+librarySearchControl.addEventListener('focusout', (event) => { if (!librarySearchControl.contains(event.relatedTarget)) closeLibrarySuggestions(); });
+window.addEventListener('popstate', async () => {
+  if (currentPlayerItem) closePlayer();
+  const wasDetails = !!detailState;
+  await applyBrowserLocation();
+  if (wasDetails && !detailState) VideoStore.restorePosition();
 });
 
 if (mobileGenreFilter) {
@@ -4331,11 +4800,12 @@ if (mobileSortFilter) {
   });
 }
 
-homeBtn.addEventListener('click', () => {
-  detailState = null;
-  currentView = 'home';
-  renderCurrentView();
+watchStatusFilter.addEventListener('change', () => {
+  selectedWatchFilter = currentUser && ['watched', 'unwatched'].includes(watchStatusFilter.value) ? watchStatusFilter.value : 'all';
+  scheduleRenderCurrentView();
 });
+
+homeBtn.addEventListener('click', () => navigateLibrary('home'));
 
 movieNightBtn?.addEventListener('click', openMovieNight);
 suggestionBtn?.addEventListener('click', openSuggestionDialog);
@@ -4343,21 +4813,21 @@ suggestionBtn?.addEventListener('click', openSuggestionDialog);
 mobileNav.addEventListener('click', (event) => {
   const button = event.target.closest('.nav-btn');
   if (!button) return;
-  detailState = null;
-  currentView = button.dataset.view;
-  renderCurrentView();
+  navigateLibrary(button.dataset.view);
 });
 
 backBtn.addEventListener('click', closePlayer);
 fullscreenBackBtn.addEventListener('click', closePlayer);
-skipIntroBtn.addEventListener('click', () => {
+skipIntroBtn.addEventListener('click', (event) => {
+  event.stopPropagation();
   const introEnd = Number(currentPlayerItem?.playbackMarkers?.introEnd);
   if (!Number.isFinite(introEnd)) return;
   player.currentTime = introEnd;
   player.play().catch(() => {});
   updatePlayerMarkerActions();
 });
-nextEpisodeBtn.addEventListener('click', () => {
+nextEpisodeBtn.addEventListener('click', (event) => {
+  event.stopPropagation();
   if (!currentPlayerNextEpisode) return;
   const episode = currentPlayerNextEpisode;
   beginPlayback(() => openPlayer(episode));

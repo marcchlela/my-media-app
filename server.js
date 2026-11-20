@@ -41,11 +41,13 @@ const {
   getPrivateMedia,
   getPrivateSubtitle,
   getPublicLibrary,
+  getStaffPicks,
   getViewingStats,
   listMediaSuggestions,
   migrateCatalogSchema,
   saveMediaProgress,
   setCatalogVisibility,
+  setStaffPicks,
   setMediaFavorite,
   setMediaPosterOverride,
   setSubtitleEnabled,
@@ -317,6 +319,8 @@ function createApp(options = {}) {
     return warnings;
   }
   const app = express();
+  const webAssets = require('./web-assets').createWebAssets(__dirname);
+  const sendClient = (filename, res) => res.set('Cache-Control', 'no-store').type('html').send(webAssets.html(filename));
   app.disable('x-powered-by');
   app.set('trust proxy', resolveBoolean('TRUST_PROXY', false) ? 1 : false);
 
@@ -336,7 +340,7 @@ function createApp(options = {}) {
       'Access-Control-Allow-Origin': origin,
       'Access-Control-Allow-Credentials': 'true',
       'Access-Control-Allow-Headers': 'Content-Type, Authorization, X-Session-Token',
-      'Access-Control-Allow-Methods': 'GET, HEAD, POST, PATCH, DELETE, OPTIONS',
+      'Access-Control-Allow-Methods': 'GET, HEAD, POST, PUT, PATCH, DELETE, OPTIONS',
       Vary: 'Origin',
     });
     if (req.method === 'OPTIONS') return res.sendStatus(204);
@@ -390,26 +394,27 @@ function createApp(options = {}) {
     req.account = user ? { token, user } : null;
     next();
   });
-  app.use('/web', express.static(WEB_DIR, { fallthrough: true, maxAge: NODE_ENV === 'production' ? '1h' : 0 }));
+  app.use('/web', express.static(WEB_DIR, { fallthrough: true, maxAge: 0,
+    setHeaders: (res) => res.setHeader('Cache-Control', webAssets.cacheControl(res.req)),
+  }));
   app.get('/apple-touch-icon.png', (_req, res) => res.sendFile(path.join(WEB_DIR, 'icons', 'apple-touch-icon-v2.png')));
-  app.get('/vendor/hls.min.js', (_req, res) => res.sendFile(path.join(__dirname, 'node_modules', 'hls.js', 'dist', 'hls.min.js')));
+  app.get('/vendor/hls.min.js', (req, res) => res.set('Cache-Control', webAssets.cacheControl(req)).sendFile(path.join(__dirname, 'node_modules', 'hls.js', 'dist', 'hls.min.js'), { cacheControl: false }));
   app.use('/electric-assets', express.static(ELECTRIC_ASSET_DIR, {
     fallthrough: false,
-    immutable: NODE_ENV === 'production',
-    maxAge: NODE_ENV === 'production' ? '7d' : 0,
+    maxAge: 0,
+    setHeaders: (res) => res.setHeader('Cache-Control', 'public, max-age=0, must-revalidate'),
   }));
 
   app.get('/', (_req, res) => {
     const counts = getCatalogCounts();
     res.type('html').send(`<!doctype html><html><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>MyFlix Server</title></head><body><h1>MyFlix</h1><p>Server ready.</p><p>${counts.movies} movies, ${counts.shows} shows, ${counts.episodes} episodes.</p><p><a href="/desktop">Desktop</a> | <a href="/mobile">Mobile</a> | <a href="/health">Health</a></p></body></html>`);
   });
-  app.get('/desktop', (_req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
-  app.get(['/mobile', '/mobile/'], (_req, res) => res.sendFile(path.join(WEB_DIR, 'index.html')));
+  app.get(require('./web/routes').clientPath, (_req, res) => sendClient('index.html', res));
   app.get('/app', (_req, res) => res.redirect(302, '/mobile'));
   app.get('/admin', (req, res) => {
-    if (!req.account?.user) return res.redirect(302, '/desktop#account');
+    if (!req.account?.user) return res.redirect(302, '/account');
     if (!req.account.user.isAdmin) return res.status(403).type('html').send('<h1>Administrator access required</h1>');
-    return res.sendFile(path.join(WEB_DIR, 'admin.html'));
+    return sendClient('admin.html', res);
   });
 
   app.get('/health', (_req, res) => {
@@ -618,6 +623,11 @@ function createApp(options = {}) {
   app.get('/api/admin/library/manage', requireAdmin, (_req, res) => (
     res.json({ ok: true, library: getAdminLibraryTree() })
   ));
+  app.get('/api/admin/library/staff-picks', requireAdmin, (_req, res) => res.json({ ok: true, staffPicks: getStaffPicks() }));
+  app.put('/api/admin/library/staff-picks', requireAdmin, (req, res) => {
+    if (!setStaffPicks(req.body)) return res.status(400).json({ ok: false, error: 'Choose up to 12 unique, existing movies and 12 shows.' });
+    return res.json({ ok: true, staffPicks: getStaffPicks() });
+  });
   app.patch('/api/admin/library/visibility', requireAdmin, (req, res) => {
     const hidden = req.body?.hidden !== false;
     if (!setCatalogVisibility(req.body || {}, hidden)) return res.status(400).json({ ok: false, error: 'Invalid catalog selection.' });
@@ -751,8 +761,10 @@ function createApp(options = {}) {
   installTmdbRoutes(app);
   app.use((_req, res) => res.status(404).json({ error: 'Route not found.' }));
   app.use((err, _req, res, _next) => {
-    console.error('Request failed:', err.message);
     if (res.headersSent) return res.end();
+    if (err.type === 'entity.parse.failed') return res.status(400).json({ ok: false, error: 'Invalid JSON request.' });
+    if (err.type === 'entity.too.large') return res.status(413).json({ ok: false, error: 'Request is too large.' });
+    console.error('Request failed:', err.message);
     return res.status(500).json({ error: 'Internal server error.' });
   });
   return {

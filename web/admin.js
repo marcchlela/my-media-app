@@ -36,6 +36,7 @@ let refreshTimer = null;
 let toastTimer = null;
 let libraryCache = null;
 let libraryTab = 'movies';
+let staffPickSaving = false;
 
 function escapeHtml(value) {
   return String(value ?? '').replace(/[&<>'"]/g, (character) => ({
@@ -178,7 +179,66 @@ async function renderLibrary() {
     <div class="library-toolbar"><input id="librarySearch" class="admin-input" type="search" placeholder="Search this control list..."><span class="status-badge">Removing here does not delete media files</span></div>
     <div class="tab-strip"><button data-tab="movies" class="${libraryTab === 'movies' ? 'active' : ''}">Movies (${libraryCache.movies.length})</button><button data-tab="shows" class="${libraryTab === 'shows' ? 'active' : ''}">Shows (${libraryCache.shows.length})</button><button data-tab="missing" class="${libraryTab === 'missing' ? 'active' : ''}">Missing / unmatched</button><button data-tab="suggestions" class="${libraryTab === 'suggestions' ? 'active' : ''}">Suggestions (${suggestions.suggestions.filter((item) => item.status === 'pending').length})</button></div>
     <div id="libraryRows" class="catalog-list">${libraryTab === 'movies' ? libraryCache.movies.map(movieRow).join('') : libraryTab === 'shows' ? libraryCache.shows.map(showTree).join('') : libraryTab === 'missing' ? [...libraryCache.movies.filter((item) => item.unmatched || !item.available).map(movieRow), ...libraryCache.shows.filter((item) => item.unmatched).map(showTree)].join('') || empty('No missing or unmatched titles.') : suggestionRows(suggestions.suggestions)}</div>`;
+  const staffTab = document.createElement('button');
+  staffTab.dataset.tab = 'staff'; staffTab.textContent = 'Staff Picks';
+  staffTab.classList.toggle('active', libraryTab === 'staff');
+  content.querySelector('.tab-strip').append(staffTab);
+  if (libraryTab === 'staff') content.querySelector('#libraryRows').innerHTML = staffPickRows();
+  content.querySelectorAll('[data-action="match"]').forEach((target) => {
+    const key = target.dataset.type === 'movie' ? 'movies' : 'shows';
+    const selected = (libraryCache.staffPicks?.[key] || []).includes(target.dataset.id);
+    const button = document.createElement('button'); button.type = 'button';
+    button.className = `admin-button staff-pick-toggle${selected ? ' primary' : ''}`;
+    button.dataset.action = 'staff-pick'; button.dataset.type = key; button.dataset.id = target.dataset.id;
+    button.setAttribute('aria-pressed', String(selected));
+    button.textContent = selected ? 'Remove Staff Pick' : 'Add Staff Pick';
+    target.parentElement.prepend(button);
+  });
   bindLibraryEvents();
+}
+
+function staffPickRows() {
+  return `<p class="staff-pick-help">These shared selections replace the Movies and TV Shows shelves in the Video Store Lobby. Add titles from the Movies or Shows tabs, then arrange them here. Up to 12 per shelf; hidden or unavailable titles are not displayed.</p>${['movies', 'shows'].map((key) => {
+    const picks = libraryCache.staffPicks?.[key] || [];
+    return `<section class="panel staff-pick-section"><div class="panel-title"><h3>${key === 'movies' ? 'Movies' : 'TV Shows'}</h3><span>${picks.length} / 12 SELECTED</span></div>${picks.length ? picks.map((id, index) => {
+      const item = libraryCache[key].find((entry) => entry.id === id);
+      if (!item) return '';
+      return `<div class="catalog-row" data-search="${escapeHtml(item.title.toLowerCase())}"><div class="catalog-copy"><strong>${index + 1}. ${escapeHtml(item.title)}</strong><small>${item.hidden ? 'Hidden from viewers' : 'Lobby staff selection'}</small></div><div class="catalog-actions"><button class="admin-button" data-action="staff-order" data-type="${key}" data-id="${escapeHtml(id)}" data-direction="-1" ${index === 0 ? 'disabled' : ''} aria-label="Move ${escapeHtml(item.title)} up">Up</button><button class="admin-button" data-action="staff-order" data-type="${key}" data-id="${escapeHtml(id)}" data-direction="1" ${index === picks.length - 1 ? 'disabled' : ''} aria-label="Move ${escapeHtml(item.title)} down">Down</button><button class="admin-button danger" data-action="staff-pick" data-type="${key}" data-id="${escapeHtml(id)}">Remove pick</button></div></div>`;
+    }).join('') : empty('No staff picks yet. Add titles from the catalog tabs. Shared Lobby shelves stay empty until you choose some.')}</section>`;
+  }).join('')}`;
+}
+
+async function saveStaffPickAction(button) {
+  if (staffPickSaving) return;
+  const type = button.dataset.type;
+  if (!['movies', 'shows'].includes(type)) return;
+  const picks = { movies: [...(libraryCache.staffPicks?.movies || [])], shows: [...(libraryCache.staffPicks?.shows || [])] };
+  const values = picks[type], index = values.indexOf(button.dataset.id);
+  if (button.dataset.action === 'staff-order') {
+    const next = index + Number(button.dataset.direction);
+    if (index < 0 || next < 0 || next >= values.length) return;
+    [values[index], values[next]] = [values[next], values[index]];
+  } else if (index >= 0) values.splice(index, 1);
+  else {
+    if (values.length >= 12) throw new Error('This shelf already has 12 picks. Remove one before adding another.');
+    values.push(button.dataset.id);
+  }
+  const query = document.getElementById('librarySearch')?.value || '';
+  const openTrees = [...content.querySelectorAll('details')].map((node) => node.open);
+  const scroll = window.scrollY;
+  const buttons = [...content.querySelectorAll('[data-action="staff-pick"],[data-action="staff-order"]')].filter((node) => !node.disabled);
+  buttons.forEach((node) => { node.disabled = true; }); staffPickSaving = true;
+  try {
+    await api('/api/admin/library/staff-picks', { method: 'PUT', body: picks });
+    await renderLibrary();
+    content.querySelectorAll('details').forEach((node, index) => { node.open = !!openTrees[index]; });
+    const search = document.getElementById('librarySearch'); search.value = query; search.dispatchEvent(new Event('input'));
+    window.scrollTo(0, scroll);
+    showToast('Staff Picks saved for everyone.');
+  } finally {
+    staffPickSaving = false;
+    buttons.forEach((node) => { if (node.isConnected) node.disabled = false; });
+  }
 }
 
 function bindLibraryEvents() {
@@ -315,7 +375,9 @@ function openMetadataMatcher(targetType, targetId, title) {
 async function handleAction(button) {
   const action = button.dataset.action;
   try {
-    if (action === 'scan') {
+    if (action === 'staff-pick' || action === 'staff-order') {
+      await saveStaffPickAction(button);
+    } else if (action === 'scan') {
       await api('/api/admin/library/scan', { method: 'POST', body: { analyzeIntros: true } });
       showToast('Library scan started. Intro analysis will follow.');
     } else if (action === 'refresh-metadata') {

@@ -1,0 +1,31 @@
+body[data-app-theme='broadcast'][data-theme] {
+  --bg: #0e0f11; --surface: #16181b; --surface-2: #1e2024; --text: #d9d7d0;
+  --muted: #a09e98; --line: #303236; --accent: #d9a441; --on-accent: #15120b;
+  --error: #f1a9a6; --radius: 2px;
+  --font-display: 'MyFlix Inter', system-ui, sans-serif;
+}
+body[data-app-theme='broadcast'] .theme-library-heading h1 { font-weight: 500; font-size: clamp(32px,3.8vw,48px); letter-spacing: -.05em; }
+body[data-app-theme='broadcast'] .logo { font-family: var(--font-body); font-size: 23px; font-weight: 600; }
+.broadcast-layout { display: flex; flex-direction: column; gap: 32px; }
+.broadcast-layout .theme-preview { position: static; order: -1; display: grid; grid-template-columns: minmax(240px,.9fr) minmax(0,1fr); gap: 32px; width: 100%; }
+.broadcast-preview .theme-preview-art { aspect-ratio: 16 / 9; border: 1px solid var(--line); }
+.broadcast-preview .theme-preview-copy { padding-top: 12px; }
+.broadcast-preview .theme-preview-title { font: 500 clamp(28px,3.4vw,44px)/1.15 var(--font-body); letter-spacing: -.04em; }
+.broadcast-preview .theme-preview-overview { -webkit-line-clamp: 2; }
+.broadcast-layout .theme-library-items { width: 100%; }
+.broadcast-layout .collection-row { min-height: 58px; }
+.broadcast-layout .collection-title { font: 500 15px/1.5 var(--font-body); }
+.broadcast-layout .collection-row.is-selected .collection-title { color: var(--accent); }
+.broadcast-layout .collection-row-main { grid-template-columns: 32px minmax(0,1fr) 56px 84px 100px; padding-left: 12px; }
+.broadcast-layout .collection-episode { font-family: var(--font-mono); letter-spacing: .04em; }
+.broadcast-layout .theme-preview-meta { font-family: var(--font-mono); text-transform: uppercase; letter-spacing: .1em; }
+@media (max-width: 800px) {
+  .broadcast-layout .theme-preview { grid-template-columns: 1fr 1fr; gap: 20px; }
+  .broadcast-layout .collection-row-main { grid-template-columns: 24px minmax(0,1fr) 72px; }
+}
+@media (max-width: 700px) {
+  .broadcast-layout .theme-preview { display: flex; flex-direction: column; gap: 8px; }
+  .broadcast-preview .theme-preview-art { width: 100%; max-height: 200px; }
+  .broadcast-layout .collection-row-main { grid-template-columns: 20px minmax(0,1fr); gap: 8px; }
+  .broadcast-layout .collection-title { font-size: 14px; }
+}

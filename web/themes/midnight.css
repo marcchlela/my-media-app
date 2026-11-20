@@ -1,0 +1,133 @@
+body[data-app-theme='midnight'] {
+  --bg:#090d16; --surface:#131a25; --surface-2:#202a37; --text:#efece4;
+  --muted:#b5b8bd; --line:#39414d; --accent:#e2d3b4; --on-accent:#12151d;
+  --error:#f1a9a6; --radius:3px;
+  background:#090d16;
+}
+body.midnight-topnav .navbar { height:68px; padding:0 24px; gap:24px; position:relative; z-index:40; background:#0a0f18; }
+body[data-app-theme='midnight'].midnight-topnav .navbar { min-height:68px; height:68px; padding-block:0; }
+body[data-app-theme='midnight'].midnight-topnav .nav-actions { display:flex; }
+body.midnight-topnav .logo { font-size:28px; flex-shrink:0; }
+body.midnight-topnav #mobileNav { flex:1; width:auto; display:flex; flex-direction:row; align-items:center; gap:4px; padding:0; border:0; background:transparent; }
+body.midnight-topnav #mobileNav .side-divider { display:none; }
+body.midnight-topnav #mobileNav .nav-btn { height:40px; padding:0 13px; gap:8px; font-size:11px; white-space:nowrap; }
+body.midnight-topnav #mobileNav .nav-btn.active { background:#222a36; color:#f1e6cd; border-bottom:1px solid #c5ae7d; }
+body.midnight-topnav #mobileNav .nav-icon { width:16px; height:16px; }
+body.midnight-topnav .nav-actions { flex:0 0 auto; gap:6px; }
+body.midnight-topnav .lounge-top-action { min-width:40px; padding:0 10px; }
+body.midnight-topnav .lounge-top-action svg { width:16px; height:16px; }
+.midnight-search-panel { display:none; position:absolute; top:76px; right:24px; width:min(580px,90vw); padding:16px; border:1px solid #46505c; background:#141b26; box-shadow:0 18px 40px #0008; }
+body.midnight-filters-open .midnight-search-panel { display:grid; grid-template-columns:1fr; gap:12px; }
+body.midnight-topnav .midnight-search-panel .search { width:100%; min-width:0; }
+body.midnight-topnav .midnight-search-panel .library-search-control { width:100%; }
+body.midnight-topnav .midnight-search-panel .mobile-filters { display:grid; grid-template-columns:1fr 1fr; width:100%; }
+body.midnight-topnav .midnight-search-panel select { width:100%; max-width:none; }
+body.midnight-scene-active .main { padding:0; overflow:hidden; }
+body.midnight-scene-active #content { height:100%; }
+body.midnight-scene-active #statusText { display:none; }
+
+.midnight-drivein:not(.midnight-static) { position:relative; height:100%; min-height:420px; overflow:hidden; isolation:isolate; background:#101722; touch-action:none; }
+.drivein-sky { position:absolute; inset:0; background:radial-gradient(ellipse at 56% 54%,#856c69 0%,#4c4558 24%,#222c43 48%,#0a1424 85%); }
+.drivein-sky::after { content:''; position:absolute; inset:0; background-image:radial-gradient(circle at 17% 13%,#e7e8ee99 1px,transparent 1.5px),radial-gradient(circle at 74% 9%,#e7e8ee66 1px,transparent 1.5px),radial-gradient(circle at 88% 30%,#e7e8ee66 1px,transparent 1.5px),radial-gradient(circle at 42% 17%,#e7e8ee55 1px,transparent 1.5px); }
+.drivein-fallback { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; opacity:.7; }
+.drivein-canvas { position:absolute; inset:0; z-index:1; display:block; width:100%; height:100%; cursor:grab; }
+.drivein-canvas:active { cursor:grabbing; }
+.drivein-ready .drivein-fallback { display:none; }
+.drivein-screen-surface { position:absolute; left:0; top:0; width:960px; height:540px; transform-origin:0 0; z-index:2; overflow:hidden; background:#141a22; }
+.midnight-screen { position:relative; display:block; height:100%; width:100%; background:#111927; }
+.midnight-screen .theme-preview-art { position:absolute; inset:0; aspect-ratio:auto; }
+.midnight-screen .theme-preview-art img { opacity:.55; object-fit:cover; }
+.midnight-screen .theme-preview-art::after { content:''; position:absolute; inset:0; background:linear-gradient(90deg,#07101bea,#07101b33),linear-gradient(0deg,#07101ba6,transparent 60%); }
+.midnight-screen .theme-art-fallback { opacity:.12; }
+.midnight-screen .theme-preview-copy { position:relative; z-index:1; padding:48px 56px; height:100%; display:flex; flex-direction:column; justify-content:center; align-items:flex-start; }
+.midnight-screen .theme-eyebrow { color:#ded1b7; font-size:14px; letter-spacing:.18em; }
+.midnight-screen .theme-preview-title { font:350 62px/1.05 var(--font-display); letter-spacing:-.035em; margin:16px 0; max-width:800px; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }
+.midnight-screen .theme-preview-meta,.midnight-screen .theme-preview-episode { font-size:16px; color:#e4e0d9; margin:4px 0; }
+.midnight-screen .theme-preview-overview { font-size:17px; max-width:710px; line-height:1.6; -webkit-line-clamp:2; color:#c9cbd0; margin:12px 0; }
+.midnight-screen .theme-preview-state { font-size:14px; margin:4px 0; }
+.midnight-screen .theme-progress { max-width:300px; height:3px; }
+.midnight-screen .theme-preview-actions { margin-top:20px; gap:12px; }
+.midnight-screen .theme-preview-actions button { min-height:48px; padding:12px 22px; font-size:17px; }
+.drivein-bays { position:absolute; inset:0; z-index:3; pointer-events:none; }
+.drivein-car-target { position:absolute; transform:translate(-50%,-50%); min-width:40px; min-height:40px; background:transparent; border:1px solid transparent; border-radius:30%; padding:0; pointer-events:auto; color:#e5ddcf; }
+.drivein-car-target:hover,.drivein-car-target:focus-visible { border-color:#e0c28b99; background:#e0c28b0a; outline-offset:3px; }
+.drivein-car-target[aria-pressed='true'] .drivein-bay-number { color:#fff5df; border-color:#c5b28b; background:#263240; }
+.drivein-bay-number { position:absolute; bottom:-13px; left:50%; transform:translateX(-50%); border:1px solid #56616c; border-radius:3px; background:#101722e6; padding:2px 7px; font:10px var(--font-mono); }
+.drivein-area-label { position:absolute; transform:translateX(-50%); white-space:nowrap; font:10px var(--font-mono); text-transform:uppercase; letter-spacing:.14em; color:#eee2cd; text-shadow:0 2px 6px #000; padding:5px 10px; background:#0c131bbf; border-bottom:1px solid #7b705d; }
+.drivein-car-preview { position:absolute; z-index:8; width:306px; display:grid; grid-template-columns:78px 1fr; gap:14px; padding:14px; background:#131b27; border:1px solid #8d8270; box-shadow:0 16px 44px #0008; pointer-events:none; }
+.drivein-preview-poster { width:78px; aspect-ratio:2/3; align-self:start; }
+.drivein-car-preview h3 { font:400 21px/1.15 var(--font-display); margin:7px 0; }
+.drivein-car-preview .theme-eyebrow { font-size:8px; letter-spacing:.06em; }
+.drivein-preview-meta { font-size:10px; color:#c5c5c2; margin:7px 0; }
+.drivein-preview-description { font-size:11px; line-height:1.5; color:#aab2be; margin:0; display:-webkit-box; -webkit-line-clamp:3; -webkit-box-orient:vertical; overflow:hidden; }
+.drivein-load-status { position:absolute; z-index:4; top:14px; left:24px; color:#e4ded2; font-size:11px; max-width:340px; background:#111a23cc; padding:6px 12px; }
+.drivein-load-status:empty { display:none; }
+.drivein-scene-controls { position:absolute; z-index:5; inset:auto 24px 20px; display:flex; align-items:center; gap:8px; }
+.drivein-scene-controls button { background:#101722ed; border:1px solid #505b68; font-size:10px; padding:9px 12px; min-height:36px; color:#e0d9c9; }
+.drivein-hint { margin-right:auto; color:#c6c4be; font-size:10px; text-shadow:0 2px 4px #000; }
+.midnight-drivein[data-state='arriving'] .drivein-hint::after { content:' Drag the windshield to look around once parked.'; }
+.drivein-playing .drivein-bays,.drivein-playing .drivein-scene-controls,.drivein-playing .drivein-car-preview { visibility:hidden; pointer-events:none; }
+.drivein-playing .drivein-canvas { cursor:default; }
+
+body[data-app-theme='midnight'] #playerView.drivein-player { position:absolute; inset:0; z-index:10; padding:0; display:block; background:none; pointer-events:none; }
+body[data-app-theme='midnight'] #playerView:not(.drivein-player) { z-index:60; }
+body[data-app-theme='midnight'] .drivein-player .player-panel { display:contents; }
+body[data-app-theme='midnight'] .drivein-player #playerStage { position:absolute; top:0; left:0; width:960px; height:540px; transform-origin:0 0; pointer-events:auto; border:0; border-radius:0; }
+body[data-app-theme='midnight'] .drivein-player #player { height:100%; width:100%; max-height:none; object-fit:contain; }
+body[data-app-theme='midnight'] .drivein-player .player-header { position:absolute; bottom:20px; left:24px; border:0; padding:0; max-width:45%; pointer-events:auto; gap:12px; }
+body[data-app-theme='midnight'] .drivein-player .player-header h2 { font-size:13px; overflow:hidden; white-space:nowrap; text-overflow:ellipsis; }
+body[data-app-theme='midnight'] .drivein-player #backBtn { display:inline-flex; align-items:center; justify-content:center; flex-shrink:0; width:auto; height:40px; padding:8px 12px; background:#141d29; }
+body[data-app-theme='midnight'] .drivein-player #backBtn::after { content:'Browse'; margin-left:8px; font-size:11px; }
+body[data-app-theme='midnight'] .drivein-player #subtitleControls { position:absolute; bottom:20px; right:24px; padding:8px 12px; max-width:52%; background:#141d29; border:1px solid #46515c; pointer-events:auto; }
+body[data-app-theme='midnight'] .drivein-player #playerStatus { position:absolute; bottom:78px; left:24px; background:#111a23e8; padding:8px 12px; pointer-events:auto; }
+body[data-app-theme='midnight'] .drivein-player #playerStatus:empty { display:none; }
+body[data-app-theme='midnight'] .drivein-player #playerStage:fullscreen { transform:none !important; width:100vw; height:100vh; }
+body[data-app-theme='midnight'] .drivein-player #playerStage:-webkit-full-screen { transform:none !important; width:100vw; height:100vh; }
+
+.drivein-simple .drivein-screen-surface { width:52%; height:auto; aspect-ratio:16/9; top:10%; left:24%; transform:none; border:3px solid #d2cbbb; }
+.drivein-simple .midnight-screen .theme-preview-copy { padding:24px; }
+.drivein-simple .midnight-screen .theme-preview-title { font-size:36px; }
+.drivein-simple .midnight-screen .theme-eyebrow { font-size:10px; }
+.drivein-simple .midnight-screen .theme-preview-meta,.drivein-simple .midnight-screen .theme-preview-overview { font-size:12px; }
+.drivein-simple .midnight-screen .theme-preview-overview,.drivein-simple .midnight-screen .theme-preview-state { display:none; }
+.drivein-simple .midnight-screen .theme-preview-actions button { font-size:12px; min-height:36px; padding:8px 12px; }
+.appearance-drivein-mode { display:flex; align-items:center; gap:18px; font-size:13px; }
+.appearance-drivein-mode select { padding:10px 16px; background:var(--surface); color:var(--text); border:1px solid var(--line); }
+
+.midnight-static { position:relative; display:grid; grid-template-columns:1fr 1fr; border:1px solid var(--line); overflow:hidden; min-height:240px; background:#15202d; }
+.midnight-static .midnight-screen { position:relative; z-index:2; min-height:240px; }
+.midnight-static .midnight-screen .theme-preview-copy { padding:24px; }
+.midnight-static .midnight-screen .theme-preview-title { font-size:32px; }
+.midnight-static .midnight-screen .theme-eyebrow { font-size:9px; }
+.midnight-static .midnight-screen .theme-preview-meta,.midnight-static .midnight-screen .theme-preview-episode { font-size:11px; }
+.midnight-static .midnight-screen .theme-preview-overview,.midnight-static .midnight-screen .theme-preview-state { display:none; }
+.midnight-static .midnight-screen .theme-preview-actions { gap:6px; margin-top:14px; }
+.midnight-static .midnight-screen .theme-preview-actions button { padding:8px 12px; min-height:36px; font-size:11px; }
+.drivein-static-art { min-height:240px; background:url('/web/themes/assets/drive-in-seated.webp') center/cover; }
+.midnight-static .drivein-caption { grid-column:1/-1; text-align:center; padding:10px; background:#0c121b; font:9px var(--font-mono); letter-spacing:.18em; text-transform:uppercase; }
+body[data-app-theme='midnight'] .detail-card { background:#0f1621; border:1px solid var(--line); padding:32px; }
+
+@media (min-width:1024px) and (max-width:1350px) {
+  body.midnight-topnav .navbar { gap:12px; padding-inline:16px; }
+  body.midnight-topnav #mobileNav .nav-btn { padding-inline:9px; }
+  body.midnight-topnav .nav-actions .lounge-top-action span { display:none; }
+  .drivein-hint { max-width:270px; }
+}
+@media (max-width:1023px) {
+  body[data-app-theme='midnight'] .app-body { padding-bottom:72px; }
+  body[data-app-theme='midnight'] #mobileNav { position:fixed; inset:auto 0 0; z-index:50; width:100%; height:72px; display:grid; grid-template-columns:repeat(5,1fr); padding:6px 8px max(6px,env(safe-area-inset-bottom)); border:0; border-top:1px solid var(--line); gap:2px; background:#0c121c; }
+  body[data-app-theme='midnight'] #mobileNav .nav-btn { display:flex; flex-direction:column; justify-content:center; gap:4px; height:56px; padding:4px; font-size:9px; }
+  body[data-app-theme='midnight'] #mobileNav .side-divider { display:none; }
+  body[data-app-theme='midnight'] .main { padding:20px 18px 32px; }
+  body[data-app-theme='midnight'] .theme-library-heading { margin-bottom:20px; padding-bottom:16px; }
+  body[data-app-theme='midnight'] .theme-library-heading h1 { font-size:32px; }
+}
+@media (max-width:540px) {
+  .midnight-static { display:block; }
+  .midnight-static .midnight-screen { min-height:210px; background:linear-gradient(90deg,#101a29ed,#101a29ad),url('/web/themes/assets/drive-in-seated.webp') center/cover; }
+  .midnight-static .midnight-screen .theme-preview-art { display:none; }
+  .midnight-static .midnight-screen .theme-preview-copy { min-height:210px; padding:20px; }
+  .drivein-static-art { display:none; }
+  .midnight-static .drivein-caption { display:block; font-size:8px; }
+  body[data-app-theme='midnight'] .detail-card { padding:18px; }
+}
