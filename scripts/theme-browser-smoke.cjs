@@ -191,7 +191,13 @@ if (require.main === module && process.argv.includes('--serve')) {
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
         if (overflow) failures.push(`${theme} horizontal page overflow at ${width}`);
         if (theme !== 'electric-lounge') {
-          assert.ok(await page.locator(theme === 'midnight' && width >= 1024 ? '.midnight-drivein' : '.theme-library-heading').isVisible());
+          if (theme === 'video-store' && width === 360) {
+            assert.ok(await page.locator('.store-window').isVisible());
+            const firstCase = await page.locator('.store-shop-section .store-case').first().boundingBox();
+            assert.ok(firstCase && firstCase.y < 710, 'First shelf should be visible below the compact storefront');
+          } else {
+            assert.ok(await page.locator(theme === 'midnight' && width >= 1024 ? '.midnight-drivein' : '.theme-library-heading').isVisible());
+          }
           for (const view of ['movies', 'shows']) {
             await page.locator(`.nav-btn[data-view="${view}"]`).click();
             const over = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);

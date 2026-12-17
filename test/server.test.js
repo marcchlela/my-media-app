@@ -67,6 +67,45 @@ test('health and library responses are safe', async () => {
   assert.equal(JSON.stringify(library).includes(root), false);
 });
 
+test('daily snapshots include posters and never rotate manual backups', async () => {
+  const { dailyBackup, createDatabaseBackup } = require('../account-store');
+  const backups = path.join(root, 'snapshots');
+  const posters = path.join(root, 'posters');
+  fs.mkdirSync(posters);
+  fs.writeFileSync(path.join(posters, 'example.png'), 'test');
+  const manual = createDatabaseBackup(backups);
+  for (let day = 1; day <= 8; day++) {
+    const snapshot = await dailyBackup(backups, posters);
+    assert.equal(fs.readFileSync(path.join(snapshot.path + '.posters', 'example.png'), 'utf8'), 'test');
+    assert.equal(await dailyBackup(backups, posters), undefined);
+    fs.utimesSync(snapshot.path, day, day);
+  }
+  assert.ok(fs.existsSync(manual.path));
+  assert.equal(fs.readdirSync(backups).filter((name) => name.endsWith('.posters')).length, 7);
+});
+
+test('cache trimming skips streaming sessions and incomplete encodes', async () => {
+  const { HlsManager } = require('../hls-manager');
+  const cacheDir = path.join(root, 'temporary-hls');
+  const manager = new HlsManager({ cacheDir });
+  const file = path.join(cacheDir, 'media_test', 'manual-720', 'source.json');
+  const incomplete = path.join(cacheDir, 'media_test', 'adaptive');
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.mkdirSync(incomplete);
+  fs.writeFileSync(file, '{}');
+  fs.utimesSync(file, 1, 1);
+  await manager.trimCache(1, () => true);
+  assert.ok(fs.existsSync(file));
+  await manager.trimCache(1, () => false);
+  assert.ok(!fs.existsSync(file));
+  assert.ok(fs.existsSync(incomplete));
+});
+
+test('the installer does not distribute environment files', () => {
+  const build = require('../package.json').build;
+  assert.doesNotMatch(JSON.stringify(build), /\.env/);
+});
+
 test('browser page and title deep links serve the client without masking API errors', async () => {
   for (const path of ['/movies', '/tv-shows', '/account', '/settings', '/search?q=Invite', '/movies/media_123/the-invite', '/tv-shows/show_123/the-rookie', '/mobile/movies/media_123/the-invite', '/mobile/settings']) {
     const response = await fetch(`${baseUrl}${path}`);
@@ -213,7 +252,13 @@ test('admin scan APIs enforce account permissions', async () => {
     body: JSON.stringify({ firstName: 'Test', lastName: 'User', email, password: 'strong-pass-123', confirmPassword: 'strong-pass-123' }),
   }).then((response) => response.json());
   const normal = await signup('viewer@example.com');
-  const admin = await signup('admin@example.com');
+  const reserved = await signup('ADMIN@example.com');
+  assert.ok(reserved.fieldErrors.email);
+  assert.equal(reserved.sessionToken, undefined);
+  const admin = require('../account-store').provisionAdmin({
+    firstName: 'Test', lastName: 'Admin', email: 'admin@example.com',
+    password: 'strong-pass-123', confirmPassword: 'strong-pass-123',
+  });
   normalSessionToken = normal.sessionToken;
   adminSessionToken = admin.sessionToken;
   assert.equal(normal.user.isAdmin, false);
@@ -271,7 +316,30 @@ test('account password changes and viewing statistics are account-scoped', async
   });
   const stats = await statsResponse.json();
   assert.equal(statsResponse.status, 200);
-  assert.equal(stats.stats.watchedSeconds, 30);
+  assert.equal(stats.stats.watchedSeconds, 0, 'seeking alone does not count as watching');
+  const { saveMediaProgress, getViewingStats } = require('../media-store');
+  const viewer = require('../account-store').getUserBySessionToken(normalSessionToken);
+  for (const [playbackId, playedSeconds] of [['first-session', 4], ['first-session', 4], ['first-session', 8], ['second-session', 6]]) {
+    saveMediaProgress(viewer.id, movie.id, { playbackId, playedSeconds, position: 1, duration: 60 });
+  }
+  assert.equal(getViewingStats(viewer.id).watchedSeconds, 14);
+  const { getDb, migrateCatalogSchema } = require('../media-store');
+  const db = getDb();
+  db.exec('SAVEPOINT migration_test');
+  try {
+    db.exec('DROP TABLE playback_totals; PRAGMA user_version = 7;');
+    migrateCatalogSchema(db);
+    migrateCatalogSchema(db);
+    assert.equal(getViewingStats(viewer.id).watchedSeconds, 1, 'legacy time is imported only once');
+  } finally {
+    db.exec('ROLLBACK TO migration_test; RELEASE migration_test');
+  }
+  const wrongOwner = await fetch(`${baseUrl}/api/account/progress`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${normalSessionToken}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ ownerId: viewer.id + 1, mediaId: movie.id, position: 51, duration: 60 }),
+  });
+  assert.equal(wrongOwner.status, 409);
   assert.equal(stats.stats.moviesWatched, 0);
 
   const change = await fetch(`${baseUrl}/api/account/password`, {

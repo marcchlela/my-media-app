@@ -4,7 +4,8 @@ const path = require('path');
 const { ensureDatabase } = require('./account-store');
 const { normalizeComparable } = require('./media-utils');
 
-const CATALOG_SCHEMA_VERSION = 7;
+const CATALOG_SCHEMA_VERSION = 8;
+const initialized = new WeakSet();
 
 function now() {
   return Date.now();
@@ -145,6 +146,14 @@ function migrateCatalogSchema(db = ensureDatabase()) {
       FOREIGN KEY (media_id) REFERENCES media_items(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS playback_totals (
+      user_id INTEGER NOT NULL REFERENCES users(id) ON DELETE CASCADE,
+      media_id TEXT NOT NULL REFERENCES media_items(id) ON DELETE CASCADE,
+      playback_id TEXT NOT NULL,
+      seconds REAL NOT NULL,
+      PRIMARY KEY (user_id, media_id, playback_id)
+    );
+
     CREATE TABLE IF NOT EXISTS media_favorites (
       user_id INTEGER NOT NULL,
       target_type TEXT NOT NULL CHECK(target_type IN ('movie', 'show')),
@@ -206,14 +215,21 @@ function migrateCatalogSchema(db = ensureDatabase()) {
   `);
 
   const currentVersion = Number(db.prepare('PRAGMA user_version').get()?.user_version || 0);
+  if (currentVersion < 8) {
+    // Earlier versions kept only the last playhead. Freeze that estimate once.
+    db.exec(`INSERT OR IGNORE INTO playback_totals
+      SELECT user_id, media_id, 'legacy', MIN(position, duration) FROM media_watch_progress`);
+  }
   if (currentVersion < CATALOG_SCHEMA_VERSION) {
     db.exec(`PRAGMA user_version = ${CATALOG_SCHEMA_VERSION};`);
   }
+  initialized.add(db);
   return db;
 }
 
 function getDb() {
-  return migrateCatalogSchema(ensureDatabase());
+  const db = ensureDatabase();
+  return initialized.has(db) ? db : migrateCatalogSchema(db);
 }
 
 function getSetting(key) {
@@ -732,13 +748,22 @@ function saveMediaProgress(userId, mediaId, input) {
   let percent = Number.isFinite(Number(input?.percent)) ? Number(input.percent) : (safePosition / duration) * 100;
   percent = Math.max(0, Math.min(100, percent));
   if (input?.completed || percent >= 92 || safePosition >= duration - 2) percent = 100;
-  const updatedAt = Number.isFinite(Number(input?.updatedAt)) ? Number(input.updatedAt) : now();
+  const updatedAt = Math.min(Number(input?.updatedAt) || now(), now());
+  // Cumulative per-play counters make retries idempotent, including after a lost response.
+  if (typeof input.playbackId === 'string' && /^[a-z0-9-]{12,80}$/i.test(input.playbackId)
+      && Number.isFinite(input.playedSeconds) && input.playedSeconds > 0) {
+    db.prepare(`
+      INSERT INTO playback_totals VALUES (?, ?, ?, ?)
+      ON CONFLICT(user_id, media_id, playback_id) DO UPDATE SET seconds = MAX(seconds, excluded.seconds)
+    `).run(userId, mediaId, input.playbackId, Math.min(86400, input.playedSeconds));
+  }
   db.prepare(`
     INSERT INTO media_watch_progress (user_id, media_id, position, duration, percent, completed, updated_at)
     VALUES (?, ?, ?, ?, ?, ?, ?)
     ON CONFLICT(user_id, media_id) DO UPDATE SET
       position = excluded.position, duration = excluded.duration, percent = excluded.percent,
       completed = excluded.completed, updated_at = excluded.updated_at
+    WHERE excluded.updated_at >= media_watch_progress.updated_at
   `).run(userId, mediaId, safePosition, duration, percent, percent >= 100 ? 1 : 0, updatedAt);
   return { position: safePosition, duration, percent, updatedAt };
 }
@@ -747,14 +772,14 @@ function getViewingStats(userId) {
   if (!userId) return null;
   const row = getDb().prepare(`
     SELECT
-      COALESCE(SUM(MIN(progress.position, progress.duration)), 0) AS watched_seconds,
+      (SELECT COALESCE(SUM(seconds), 0) FROM playback_totals WHERE user_id = ?) AS watched_seconds,
       COUNT(DISTINCT CASE WHEN items.media_type = 'movie' AND progress.completed = 1 THEN items.id END) AS movies_watched,
       COUNT(DISTINCT CASE WHEN items.media_type = 'episode' AND progress.completed = 1 THEN items.id END) AS episodes_watched,
       COUNT(DISTINCT CASE WHEN items.media_type = 'episode' THEN items.show_id END) AS shows_started
     FROM media_watch_progress progress
     JOIN media_items items ON items.id = progress.media_id
     WHERE progress.user_id = ?
-  `).get(userId);
+  `).get(userId, userId);
   const watchedSeconds = Number(row?.watched_seconds) || 0;
   return {
     watchedSeconds,

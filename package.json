@@ -56,12 +56,6 @@
       "renderer.js",
       "style.css"
     ],
-    "extraResources": [
-      {
-        "from": ".env",
-        "to": ".env"
-      }
-    ],
     "win": {
       "target": [
         "nsis",

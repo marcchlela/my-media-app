@@ -266,20 +266,9 @@ function ensureDatabase() {
     .run(SESSION_MAX_AGE_MS);
 
   maybeMigrateLegacyDatabase(db, activeDbPath);
-  ensureAdminBootstrap(db);
 
   dbInstance = db;
   return dbInstance;
-}
-
-function ensureAdminBootstrap(db) {
-  if (!hasAdminColumn(db)) return;
-  if (configuredAdminEmails.size) {
-    const placeholders = Array.from(configuredAdminEmails).map(() => '?').join(', ');
-    db.prepare(`UPDATE users SET is_admin = 1, updated_at = ? WHERE lower(email) IN (${placeholders})`)
-      .run(Date.now(), ...Array.from(configuredAdminEmails));
-  }
-
 }
 
 function normalizeEmail(email) {
@@ -414,8 +403,19 @@ function validateSignupInput(input) {
 }
 
 function createUserAccount(input) {
+  return registerAccount(input, false);
+}
+
+function provisionAdmin(input) {
+  return registerAccount(input, true);
+}
+
+function registerAccount(input, admin) {
   const db = ensureDatabase();
   const parsed = validateSignupInput(input);
+  if (configuredAdminEmails.has(parsed.email) !== admin) {
+    parsed.fieldErrors.email = admin ? 'Set ADMIN_EMAILS to this address first.' : 'This email is unavailable.';
+  }
   if (Object.keys(parsed.fieldErrors).length) {
     return { ok: false, fieldErrors: parsed.fieldErrors };
   }
@@ -433,8 +433,7 @@ function createUserAccount(input) {
   const now = Date.now();
   const { saltHex, hashHex } = hashPassword(parsed.password);
   const canUseAdminColumn = hasAdminColumn(db);
-  const isConfiguredAdmin = configuredAdminEmails.has(parsed.email);
-  const isAdmin = isConfiguredAdmin ? 1 : 0;
+  const isAdmin = admin ? 1 : 0;
   const result = canUseAdminColumn
     ? db.prepare(`
       INSERT INTO users (first_name, last_name, email, password_salt, password_hash, is_admin, created_at, updated_at)
@@ -950,14 +949,39 @@ function getDatabaseInfo() {
   };
 }
 
-function createDatabaseBackup(backupDirectory) {
+function createDatabaseBackup(backupDirectory, scheduled = false) {
   const db = ensureDatabase();
   fs.mkdirSync(backupDirectory, { recursive: true });
   const stamp = new Date().toISOString().replace(/[:.]/g, '-');
-  const destination = path.join(backupDirectory, `my-media-app-${stamp}.sqlite`);
+  const destination = path.join(backupDirectory, `my-media-app-${scheduled ? 'daily-' : ''}${stamp}.sqlite`);
   const escaped = destination.replace(/'/g, "''");
   db.exec(`VACUUM INTO '${escaped}'`);
   return { path: destination, filename: path.basename(destination), sizeBytes: fs.statSync(destination).size, createdAt: Date.now() };
+}
+
+async function dailyBackup(backupDirectory, posterDirectory) {
+  const prior = listDatabaseBackups(backupDirectory).filter((entry) =>
+    /^my-media-app-daily-\d{4}-\d{2}-\d{2}T[\d-]+Z\.sqlite$/.test(entry.filename));
+  if (prior.length && Date.now() - prior[0].createdAt < 86400000) return;
+  const snapshot = createDatabaseBackup(backupDirectory, true);
+  const posters = snapshot.path + '.posters';
+  try {
+    await fs.promises.mkdir(posterDirectory, { recursive: true });
+    await fs.promises.cp(posterDirectory, posters, {
+      recursive: true, filter: async (file) => !(await fs.promises.lstat(file)).isSymbolicLink(),
+    });
+  } catch (error) {
+    await fs.promises.rm(snapshot.path, { force: true });
+    await fs.promises.rm(posters, { recursive: true, force: true });
+    throw error;
+  }
+  // Never rotate manually requested snapshots.
+  for (const old of prior.slice(6)) {
+    const file = path.join(backupDirectory, old.filename);
+    await fs.promises.rm(file + '.posters', { recursive: true, force: true });
+    await fs.promises.rm(file, { force: true });
+  }
+  return snapshot;
 }
 
 function listDatabaseBackups(backupDirectory) {
@@ -975,12 +999,31 @@ function listDatabaseBackups(backupDirectory) {
   }
 }
 
+// Local console only. Never accept a role flag or bootstrap secret from a signup request.
+if (require.main === module && process.argv[2] === '--create-admin') {
+  if (!process.stdout.isTTY) throw new Error('Run from an interactive terminal.');
+  const password = require('node:crypto').randomBytes(24).toString('base64url');
+  const result = provisionAdmin({
+    email: process.argv[3], firstName: 'MyFlix', lastName: 'Admin', password, confirmPassword: password,
+  });
+  if (result.ok) {
+    deleteSessionToken(result.sessionToken);
+    console.log('Initial password (change it immediately in Account):', password);
+  } else {
+    console.error(Object.values(result.fieldErrors).join(' '));
+    process.exitCode = 1;
+  }
+  closeDatabase();
+}
+
 module.exports = {
+  provisionAdmin,
   WATCH_COMPLETE_THRESHOLD_PERCENT,
   addFavoriteForUser,
   clearPosterOverrideForUser,
   changeUserPassword,
   createDatabaseBackup,
+  dailyBackup,
   closeDatabase,
   createUserAccount,
   deleteSessionToken,

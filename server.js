@@ -2,10 +2,12 @@ const express = require('express');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
+const gzip = require('node:util').promisify(require('node:zlib').gzip);
 const {
   changeUserPassword,
   closeDatabase,
   createDatabaseBackup,
+  dailyBackup,
   createUserAccount,
   deleteSessionToken,
   getDatabaseInfo,
@@ -78,6 +80,13 @@ const SUBTITLE_CACHE_DIR = path.join(DATA_DIR, 'cache', 'subtitles');
 const HLS_CACHE_DIR = path.join(DATA_DIR, 'cache', 'hls');
 const CUSTOM_POSTER_DIR = path.join(DATA_DIR, 'custom-posters');
 const BACKUP_DIR = path.join(DATA_DIR, 'backups');
+const DAILY_BACKUP = resolveBoolean('MYFLIX_DAILY_BACKUP', false);
+const CACHE_LIMIT_GB = Math.max(0, Number(resolveEnvValue('HLS_CACHE_GB', '0')) || 0);
+const revision = resolveEnvValue('MYFLIX_REVISION', '');
+const release = {
+  version: require('./package.json').version,
+  revision: /^[a-f0-9]{7,40}$/i.test(revision) ? revision.slice(0, 12) : null,
+};
 const TMDB_API_BASE = 'https://api.themoviedb.org/3';
 const TMDB_API_KEY = resolveTmdbApiKey();
 const SERVER_VERSION = require('./package.json').version;
@@ -490,11 +499,21 @@ function createApp(options = {}) {
   });
 
   const optionalLibraryAuth = REQUIRE_AUTH ? requireAccount : (_req, _res, next) => next();
-  const sendLibrary = (req, res) => res.json(getPublicLibrary(req.account?.user?.id || null));
+  const sendLibrary = async (req, res) => {
+    const data = JSON.stringify(getPublicLibrary(req.account?.user?.id || null));
+    res.set('Cache-Control', 'private, no-store').vary('Accept-Encoding').type('json');
+    if (data.length >= 4096 && req.get('Accept-Encoding') && req.acceptsEncodings('gzip', 'identity') === 'gzip') {
+      return res.set('Content-Encoding', 'gzip').send(await gzip(data, { level: 3 }));
+    }
+    return res.send(data);
+  };
   app.get('/api/library', optionalLibraryAuth, sendLibrary);
   app.get('/library', optionalLibraryAuth, sendLibrary);
 
   app.post('/api/account/progress', requireAccount, (req, res) => {
+    if (req.body?.ownerId != null && req.body.ownerId !== req.account.user.id) {
+      return res.status(409).json({ ok: false, error: 'Account changed. Reload MyFlix.' });
+    }
     const saved = saveMediaProgress(req.account.user.id, String(req.body?.mediaId || ''), req.body || {});
     if (!saved) return res.status(400).json({ ok: false, error: 'Invalid media progress payload.' });
     return res.json({ ok: true, watchProgress: saved });
@@ -708,6 +727,7 @@ function createApp(options = {}) {
     const jobs = jobManager.snapshot();
     return res.json({
       ok: true,
+      release: { ...release, build: webAssets.version.slice(0, 8) },
       catalog: getCatalogCounts(),
       storage,
       system: systemSnapshot({ tools }),
@@ -751,6 +771,9 @@ function createApp(options = {}) {
   });
   app.delete('/api/admin/storage/hls-cache', requireAdmin, async (_req, res) => {
     try {
+      if (streamManager.snapshot().some((stream) => stream.mode.startsWith('hls-'))) {
+        return res.status(409).json({ ok: false, error: 'Wait for adaptive streams to finish first.' });
+      }
       await hlsManager.clearCache();
       return res.json({ ok: true });
     } catch (err) {
@@ -809,6 +832,24 @@ async function startServer(options = {}) {
     }
   }
   if (SCAN_ON_STARTUP) created.startLibraryScan({ analyzeIntros: true });
+  if (DAILY_BACKUP || CACHE_LIMIT_GB) {
+    const { hlsManager, streamManager } = created.services;
+    let running = false;
+    const maintain = async () => {
+      if (running || shuttingDown) return;
+      running = true;
+      try {
+        await hlsManager.trimCache(CACHE_LIMIT_GB * 1024 ** 3, () => streamManager.snapshot().length > 0);
+      } catch (error) { console.warn('Cache maintenance failed:', error.message); }
+      try {
+        if (DAILY_BACKUP) await dailyBackup(BACKUP_DIR, CUSTOM_POSTER_DIR);
+      } catch (error) { console.warn('Scheduled backup failed:', error.message); }
+      finally { running = false; }
+    };
+    const timer = setInterval(maintain, 3600000).unref();
+    server.once('close', () => clearInterval(timer));
+    maintain();
+  }
   return { app, scanner, server, services: created.services };
 }
 

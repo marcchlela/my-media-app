@@ -194,6 +194,9 @@ class HlsManager {
     if (!mediaId || !item?.file_path) throw new Error('Invalid media item.');
     const { request, profiles, cacheKey } = this.describe(item, input);
     const stateKey = `${mediaId}:${cacheKey}`;
+    const current = this.jobs.get(stateKey);
+    // The manifest can appear before FFmpeg finishes writing the source metadata.
+    if (current?.state === 'running' || current?.state === 'queued') return this.publicStatus(mediaId, cacheKey, current);
     const root = this.rootFor(mediaId, cacheKey);
     const metadataPath = path.join(root, 'source.json');
     try {
@@ -208,9 +211,6 @@ class HlsManager {
     if (fs.existsSync(path.join(root, 'master.m3u8'))) {
       return this.publicStatus(mediaId, cacheKey, { state: 'ready', progress: 100, mode: request.mode, qualities: this.readQualities(mediaId, cacheKey) });
     }
-    const current = this.jobs.get(stateKey);
-    if (current?.state === 'running' || current?.state === 'queued') return this.publicStatus(mediaId, cacheKey, current);
-
     const encoder = this.getEncoder();
     const publicState = {
       state: 'queued', progress: 0, mode: request.mode, requestedQuality: request.targetHeight,
@@ -317,6 +317,40 @@ class HlsManager {
     const candidate = path.resolve(root, ...(assetParts || []));
     if (candidate !== root && !candidate.startsWith(`${root}${path.sep}`)) return null;
     return fs.existsSync(candidate) && fs.statSync(candidate).isFile() ? candidate : null;
+  }
+
+  async trimCache(maxBytes, isStreaming) {
+    if (!(maxBytes > 0) || isStreaming()) return;
+    const candidates = [];
+    let bytes = 0;
+    for (const entry of await fs.promises.readdir(this.cacheDir, { withFileTypes: true })) {
+      if (!entry.isDirectory() || !safeMediaId(entry.name)) continue;
+      const parent = path.join(this.cacheDir, entry.name);
+      for (const cache of await fs.promises.readdir(parent, { withFileTypes: true })) {
+        if (!cache.isDirectory() || !/^(adaptive|manual-\d+|compatibility-\d+)$/.test(cache.name)) continue;
+        const root = path.join(parent, cache.name);
+        const metadata = await fs.promises.lstat(path.join(root, 'source.json')).catch(() => null);
+        if (!metadata?.isFile()) continue;
+        let size = 0;
+        for await (const file of await fs.promises.opendir(root, { recursive: true })) {
+          if (file.isFile()) size += (await fs.promises.stat(path.join(file.parentPath, file.name))).size;
+        }
+        bytes += size;
+        candidates.push({ root, size, timestamp: metadata.mtimeMs, key: entry.name + ':' + cache.name });
+      }
+    }
+    for (const candidate of candidates.sort((a, b) => a.timestamp - b.timestamp)) {
+      if (bytes <= maxBytes || isStreaming()) break;
+      if (Date.now() - candidate.timestamp < 3600000) continue;
+      const state = this.jobs.get(candidate.key);
+      if (state && state.state !== 'ready') continue;
+      // Remove the completed rendition from circulation atomically before async cleanup.
+      const retired = candidate.root + '.expired-' + Date.now();
+      fs.renameSync(candidate.root, retired);
+      this.jobs.delete(candidate.key);
+      await fs.promises.rm(retired, { recursive: true, force: true });
+      bytes -= candidate.size;
+    }
   }
 
   async clearCache() {

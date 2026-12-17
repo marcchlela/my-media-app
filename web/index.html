@@ -145,8 +145,10 @@
         </button>
         <button id="skipIntroBtn" class="player-marker-action hidden" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 10 7L4 19V5Zm13 0h3v14h-3z"/></svg><span>Skip Intro</span></button>
         <button id="nextEpisodeBtn" class="player-marker-action next-episode hidden" type="button"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="m4 5 10 7L4 19V5Zm13 0h3v14h-3z"/></svg><span>Next Episode</span></button>
+        <button id="cancelNext" type="button" hidden></button>
         <div id="playerControls" class="player-controls">
           <div class="player-timeline-wrap">
+            <div id="seekPreview" hidden><video muted playsinline preload="metadata"></video><span></span></div>
             <input id="timelineRange" class="player-timeline" type="range" min="0" max="1000" value="0" aria-label="Seek video" />
           </div>
           <div class="player-control-row">
@@ -190,6 +192,7 @@
   <script src="/web/library-search.js"></script>
   <script src="/web/routes.js"></script>
   <script src="/web/ui-states.js"></script>
+  <script src="/web/playback.js"></script>
   <script src="/web/app.js"></script>
 </body>
 </html>

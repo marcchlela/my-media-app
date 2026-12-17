@@ -126,7 +126,8 @@ function jobRows(jobs, cancellable = false) {
 async function renderOverview() {
   const data = await api('/api/admin/overview');
   const { catalog, storage, system, streams, jobs, warnings } = data;
-  serverHost.textContent = system.host.hostname;
+  serverHost.textContent = [system.host.hostname, data.release && 'v' + data.release.version,
+    data.release?.revision || (data.release?.build && 'web ' + data.release.build)].filter(Boolean).join(' / ');
   const primaryStorage = storage.volumes.movies.available ? storage.volumes.movies : storage.volumes.data;
   content.innerHTML = `
     <div class="metric-grid">

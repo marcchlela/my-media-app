@@ -322,20 +322,25 @@ body[data-app-theme='video-store'] .suggestion-selection .suggestion-note { back
   body[data-app-theme='video-store'] #mobileNav { background:#153d85; border:0; border-top:3px solid #e3bd4a; gap:0; }
   body[data-app-theme='video-store'] .sidebar::before,body[data-app-theme='video-store'] .sidebar::after { display:none; }
   body[data-app-theme='video-store'] .sidebar .nav-btn { height:54px; font:9px var(--font-body); letter-spacing:0; text-transform:none; border-radius:2px; }
-  body[data-app-theme='video-store'] #mobileNav .nav-btn { color:#f5efdd; }
+  body[data-app-theme='video-store'] #mobileNav .nav-btn { color:#f5efdd; font-size:11px; }
   body[data-app-theme='video-store'] #mobileNav .nav-btn.active { box-shadow:none; background:var(--store-yellow); color:#173c78; }
   body[data-app-theme='video-store'] .main { padding:24px 18px 98px; }
   .store-library-heading { margin-bottom:18px; gap:10px; }
   .store-library-heading h1 { font-size:28px; }
   .store-kicker { font-size:8px; letter-spacing:.035em; }
   .store-open-sign { font-size:16px; padding:6px; }
-  .store-window { padding:23px 20px; }
-  .store-window-copy h2 { font-size:44px; }
+  body[data-app-theme='video-store']:is([data-view='home'],[data-view='movies'],[data-view='shows']) .store-library-heading {
+    position:absolute; width:1px; height:1px; overflow:hidden; clip-path:inset(50%); margin:0;
+  }
+  .store-window { padding:16px; gap:10px; }
+  .store-window-copy { display:flex; align-items:center; justify-content:space-between; gap:8px; }
+  .store-window-copy .store-kicker { display:none; }
+  .store-window-copy h2 { font-size:clamp(22px,6.7vw,34px); margin:0; }
   .store-window-copy h2 br { display:block; }
   .store-window-copy > p { display:none; }
-  body[data-app-theme='video-store'] .store-browse-button { font-size:17px; padding:8px 12px; }
-  .store-window-display { min-height:0; gap:14px; padding:37px 3px 20px; }
-  .store-window-sign { top:0; left:0; padding:4px 8px; font-size:8px; }
+  body[data-app-theme='video-store'] .store-browse-button { font-size:15px; padding:8px 10px; margin:0; }
+  .store-window-display { min-height:0; gap:14px; padding:11px 3px 20px; max-width:320px; }
+  .store-window-sign { display:none; }
   .store-window-display > .store-shelf-board { bottom:2px; }
   .store-rack-stage,.store-catalog-grid { --case-width:118px; --store-rack-inset:10px; --store-rack-gap:25px; }
   .store-genres { gap:7px; margin-top:20px; }
@@ -350,7 +355,12 @@ body[data-app-theme='video-store'] .suggestion-selection .suggestion-note { back
   .store-footer > span { flex-basis:100%; order:4; }
   body[data-app-theme='video-store'] .detail-card { padding:20px; }
   body[data-app-theme='video-store'] .detail-card.store-case-back { padding:18px; border-left-width:7px; }
-  body[data-app-theme='video-store'] .detail-poster-frame.store-case { width:min(190px,65%); margin-inline:auto; }
+  body[data-app-theme='video-store'] .detail-poster-frame.store-case { width:min(143px,51%); margin-inline:auto; }
+  .store-case-back .store-cover-edition { margin-bottom:10px; padding:6px 9px; }
+  body[data-app-theme='video-store'] .store-case-back .detail-body > .actions { order:2; flex-wrap:wrap; }
+  .store-case-back .store-story-label,.store-case-back .detail-text,.store-case-back .detail-separator { order:3; }
+  .store-case-back .actions .continue-dismiss { flex-basis:100%; white-space:normal; }
+  .store-case-back .store-story-label { margin-top:12px; }
 }
 @media (prefers-reduced-motion:reduce) {
   .store-case,.store-window-pick { transition:none; }

@@ -70,7 +70,7 @@ docker compose logs -f myflix
 ```
 
 5. Open `http://192.168.1.115:3000/desktop`.
-6. Sign up using an email listed in `ADMIN_EMAILS`.
+6. For a new installation, run `docker compose exec myflix node account-store.js --create-admin you@example.com` in a private terminal, using your configured address. Log in with the printed password and immediately change it in Account. Existing admins do not need this step.
 7. Open `/admin` to monitor the startup scan, media analysis, and server status.
 8. After creating the intended accounts, set `ALLOW_SIGNUP=false` and run `docker compose up -d` again if you want closed registration.
 
@@ -122,10 +122,18 @@ The media USB is mounted read-only. MyFlix never renames, deletes, or writes vid
 - Set `REQUIRE_AUTH=true` to require login for the catalog and streams.
 - Passwords use Node's `crypto.scrypt`; new passwords require at least 10 characters.
 - Sessions expire and stale sessions are pruned.
-- Administrator assignment comes only from `ADMIN_EMAILS`; the first random signup is not automatically promoted.
+- `ADMIN_EMAILS` reserves addresses for local provisioning. Public signup cannot claim them. Editing the list does not grant or revoke roles on existing accounts.
+- Windows installers no longer bundle `.env`. Configure the shared server address separately on desktop clients.
 - Cross-origin requests are rejected unless their full origin is listed in `ALLOWED_ORIGINS`.
 - Keep `ENABLE_LEGACY_PATH_ROUTES=false`.
 - Set `COOKIE_SECURE=true` only when the site is served over HTTPS.
+
+### Optional server maintenance
+
+- Set `MYFLIX_DAILY_BACKUP=true` for scheduled snapshots under `/data/backups`. Checked on startup and hourly. The seven latest scheduled databases and matching `.sqlite.posters` directories are kept separately from manual database snapshots. Copy both to another disk for recovery. Restore the database and its corresponding poster directory together while MyFlix is stopped.
+- `HLS_CACHE_GB=20` sets an example 20 GiB soft limit. The hourly check removes the oldest completed transcodes first, skips streams in use and keeps new renditions for at least one hour. Zero disables automatic eviction. Leave headroom for ongoing conversions.
+- To identify deployed commits in Admin, pass `MYFLIX_REVISION=$(git rev-parse HEAD)` to the Compose command. Otherwise the overview shows a hash of the web build alongside the app version.
+- Viewing time from before schema version 8 is a one-time estimate based on saved positions. The updated web player counts actual playback separately, including rewatches. Take a fresh backup before upgrading.
 
 ## TMDB
 
@@ -133,7 +141,7 @@ The library works without TMDB. When configured, automatic matching uses cleaned
 
 Administrators can use **Fix Metadata** from a movie or show details page to search TMDB, inspect candidate posters/titles/years, and lock the correct match. **Clear Manual Match** restores filename-derived metadata, while **Retry Automatic Match** runs the conservative matcher again. Correcting a show also refreshes metadata for its associated episodes.
 
-The Account page's **Library Management** panel provides **Refresh Missing Metadata**. This background job only targets catalog rows missing a TMDB match or poster. It does not scan video contents, run `ffprobe`, or modify media files.
+The Settings page's **Library Management** panel provides **Refresh Missing Metadata**. This background job only targets catalog rows missing a TMDB match or poster. It does not scan video contents, run `ffprobe`, or modify media files.
 
 Catalog schema version 7 adds marker confidence and analysis provenance, subtitle visibility controls, and account-scoped media suggestions. The migration is additive and preserves media IDs, accounts, progress, favorites, poster overrides, and existing metadata.
 

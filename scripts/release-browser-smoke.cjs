@@ -99,6 +99,21 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
     await page.waitForFunction((id) => currentPlayerItem.id === id && player.readyState >= 2, next);
     await page.waitForFunction(() => player.readyState >= 2);
     assert.ok(progress.some((item) => item.mediaId === previous && item.position >= 1.6), 'Next episode saves outgoing position immediately');
+    // The fixture shows Skip Intro before 1s and Next Episode after 1.5s.
+    await page.evaluate(() => { player.pause(); player.currentTime = 1.2; updatePlayerMarkerActions(); });
+    await page.waitForFunction(() => !player.seeking);
+    const videoBox = await page.locator('#player').boundingBox();
+    const tap = () => page.touchscreen.tap(videoBox.x + videoBox.width * 0.85, videoBox.y + videoBox.height * 0.42);
+    await tap();
+    await tap();
+    await page.waitForTimeout(400);
+    const tapped = await page.evaluate(() => ({ paused: player.paused, time: player.currentTime, fullscreen: !!document.fullscreenElement }));
+    assert.ok(tapped.paused && tapped.time >= 11 && !tapped.fullscreen, 'Double tap seeks without changing play or fullscreen: ' + JSON.stringify(tapped));
+    await page.evaluate(() => { playback.write('autoplay', '1'); player.currentTime = player.duration - 0.2; player.play(); });
+    await page.locator('#cancelNext').waitFor({ timeout: 4000 });
+    await page.locator('#cancelNext').tap();
+    assert.ok(await page.evaluate(() => nextCountdown === null && player.ended));
+    await page.evaluate(() => { player.currentTime = 0.5; updatePlayerMarkerActions(); });
     for (const [width, height] of [[390, 844], [844, 390]]) {
       await page.setViewportSize({ width, height }); await fit('Playback');
       await page.evaluate(() => { showPlayerControls(false); player.pause(); });
