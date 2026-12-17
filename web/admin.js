@@ -10,16 +10,22 @@ const serverHost = document.getElementById('serverHost');
 const toast = document.getElementById('adminToast');
 
 const VIEW_META = {
-  overview: ['Projection Booth', 'OPERATIONS OVERVIEW'],
-  library: ['Library Control', 'CATALOG & METADATA'],
+  overview: ['Overview', 'SERVER STATUS'],
+  library: ['Library', 'CATALOG & METADATA'],
+  collections: ['Collections', 'LIBRARY'],
+  checks: ['Library checks', 'LIBRARY'],
+  deployments: ['Deployments', 'SERVER HISTORY'],
   streams: ['Active Streams', 'VIEWER ACTIVITY'],
   jobs: ['Job Queue', 'BACKGROUND OPERATIONS'],
   markers: ['Playback Markers', 'INTROS, OUTROS & NEXT EPISODES'],
-  storage: ['Storage Vault', 'MEDIA, CACHE & BACKUPS'],
-  system: ['Server System', 'HARDWARE & MEDIA TOOLS'],
+  storage: ['Storage', 'MEDIA, CACHE & BACKUPS'],
+  system: ['System', 'HARDWARE & MEDIA TOOLS'],
 };
 
 const ICONS = {
+  collections: '<svg viewBox="0 0 24 24"><path d="m12 3 10 5-10 5L2 8zM2 12l10 5 10-5M2 16l10 5 10-5"/></svg>',
+  checks: '<svg viewBox="0 0 24 24"><circle cx="10" cy="10" r="7.5"/><path d="m16 16 5 5M6 10l3 3 5-6"/></svg>',
+  deployments: '<svg viewBox="0 0 24 24"><path d="M4 10a8.5 8.5 0 1 1 0 5M3 4v6h6M12 7v5l4 2"/></svg>',
   overview: '<svg viewBox="0 0 24 24"><rect x="3" y="3" width="7" height="7"/><rect x="14" y="3" width="7" height="7"/><rect x="3" y="14" width="7" height="7"/><rect x="14" y="14" width="7" height="7"/></svg>',
   library: '<svg viewBox="0 0 24 24"><path d="M4 5.5h16v13H4zM8 5.5v13M16 5.5v13M4 10h4M16 10h4M4 15h4M16 15h4"/></svg>',
   streams: '<svg viewBox="0 0 24 24"><path d="M8 5a9 9 0 0 1 0 14M5 8a5 5 0 0 1 0 8"/><circle cx="15" cy="12" r="3"/></svg>',
@@ -31,7 +37,8 @@ const ICONS = {
 
 document.querySelectorAll('[data-icon]').forEach((node) => { node.innerHTML = ICONS[node.dataset.icon] || ''; });
 
-let currentView = 'overview';
+let currentView = Object.hasOwn(VIEW_META, location.hash.slice(1)) ? location.hash.slice(1) : 'overview';
+let viewRequest;
 let refreshTimer = null;
 let toastTimer = null;
 let libraryCache = null;
@@ -84,13 +91,14 @@ function showToast(message, error = false) {
 
 async function api(path, options = {}) {
   const response = await fetch(path, {
+    signal: options.method ? undefined : viewRequest?.signal,
     method: options.method || 'GET',
     headers: options.body === undefined ? {} : { 'Content-Type': 'application/json' },
     body: options.body === undefined ? undefined : JSON.stringify(options.body),
   });
   const payload = await response.json().catch(() => ({}));
   if (response.status === 401) {
-    window.location.href = '/desktop#account';
+    window.location.href = '/account';
     throw new Error('Sign in is required.');
   }
   if (!response.ok) throw new Error(payload.error || `Request failed (${response.status})`);
@@ -98,7 +106,7 @@ async function api(path, options = {}) {
 }
 
 function loading() {
-  content.innerHTML = '<div class="booth-loader"><span></span><p>Checking the projection booth...</p></div>';
+  content.innerHTML = '<div class="booth-loader"><span></span><p>Loading...</p></div>';
 }
 
 function empty(message) {
@@ -111,7 +119,7 @@ function meter(label, storage) {
 }
 
 function streamRows(streams) {
-  if (!streams.length) return empty('The lounge is quiet. No active streams right now.');
+  if (!streams.length) return empty('No active streams right now.');
   return `<div class="stream-list">${streams.map((stream) => {
     const percent = stream.duration ? Math.min(100, (stream.position / stream.duration) * 100) : 0;
     return `<div class="stream-row"><div><strong>${escapeHtml(stream.title)}</strong><small>${escapeHtml(stream.userName)} · ${escapeHtml(stream.quality)} · ${stream.paused ? 'Paused' : 'Playing'} · ${duration(stream.position)} / ${duration(stream.duration)}</small></div><div class="stream-progress"><span style="width:${percent}%"></span></div></div>`;
@@ -138,13 +146,13 @@ async function renderOverview() {
     </div>
     <div class="dashboard-grid">
       <div>
-        <section class="panel"><div class="panel-title"><h3>Storage room</h3><span>LIVE VOLUME STATUS</span></div>${meter('Movies', storage.volumes.movies)}${meter('TV shows', storage.volumes.tvShows)}${meter('Application data', storage.volumes.data)}</section>
+        <section class="panel"><div class="panel-title"><h3>Storage usage</h3><span>LIVE VOLUME STATUS</span></div>${meter('Movies', storage.volumes.movies)}${meter('TV shows', storage.volumes.tvShows)}${meter('Application data', storage.volumes.data)}</section>
         <section class="panel"><div class="panel-title"><h3>Now streaming</h3><span>${streams.length} ACTIVE</span></div>${streamRows(streams)}</section>
         <section class="panel"><div class="panel-title"><h3>Recent operations</h3><span>${jobs.active.length} RUNNING</span></div>${jobRows([...jobs.active, ...jobs.recent].slice(0, 7), false)}</section>
       </div>
       <aside>
-        <section class="panel"><div class="panel-title"><h3>Booth notices</h3><span>${warnings.length} ITEMS</span></div><div class="warning-list">${warnings.length ? warnings.map((warning) => `<div class="warning-item ${escapeHtml(warning.level)}"><span class="warning-dot"></span><div><strong>${escapeHtml(warning.title)}</strong><small>${escapeHtml(warning.detail)}</small></div></div>`).join('') : '<div class="warning-item"><span class="warning-dot"></span><div><strong>Everything looks ready</strong><small>No operational warnings were detected.</small></div></div>'}</div></section>
-        <section class="panel"><div class="panel-title"><h3>Server card</h3><span>${system.host.container ? 'CONTAINER' : 'HOST PROCESS'}</span></div><table class="stat-table"><tr><th>Host</th><td>${escapeHtml(system.host.hostname)}</td></tr><tr><th>CPU</th><td>${escapeHtml(system.cpu.model)}</td></tr><tr><th>Cores</th><td>${system.cpu.cores}</td></tr><tr><th>Uptime</th><td>${duration(system.host.uptimeSeconds)}</td></tr><tr><th>FFmpeg</th><td>${system.tools.ffmpeg.available ? 'Ready' : 'Missing'}</td></tr><tr><th>Intro detector</th><td>${system.tools.fingerprint.available ? 'Ready' : 'Missing'}</td></tr></table></section>
+        <section class="panel"><div class="panel-title"><h3>Notices</h3><span>${warnings.length} ${warnings.length === 1 ? 'ITEM' : 'ITEMS'}</span></div><div class="warning-list">${warnings.length ? warnings.map((warning) => `<div class="warning-item ${escapeHtml(warning.level)}"><span class="warning-dot"></span><div><strong>${escapeHtml(warning.title)}</strong><small>${escapeHtml(warning.detail)}</small></div></div>`).join('') : '<div class="warning-item"><span class="warning-dot"></span><div><strong>Everything looks ready</strong><small>No operational warnings were detected.</small></div></div>'}</div></section>
+        <section class="panel"><div class="panel-title"><h3>Server details</h3><span>${system.host.container ? 'CONTAINER' : 'HOST PROCESS'}</span></div><table class="stat-table"><tr><th>Host</th><td>${escapeHtml(system.host.hostname)}</td></tr><tr><th>CPU</th><td>${escapeHtml(system.cpu.model)}</td></tr><tr><th>Cores</th><td>${system.cpu.cores}</td></tr><tr><th>Uptime</th><td>${duration(system.host.uptimeSeconds)}</td></tr><tr><th>FFmpeg</th><td>${system.tools.ffmpeg.available ? 'Ready' : 'Missing'}</td></tr><tr><th>Intro detector</th><td>${system.tools.fingerprint.available ? 'Ready' : 'Missing'}</td></tr></table></section>
       </aside>
     </div>`;
 }
@@ -176,8 +184,8 @@ async function renderLibrary() {
   const [library, suggestions] = await Promise.all([api('/api/admin/library/manage'), api('/api/admin/suggestions')]);
   libraryCache = library.library;
   content.innerHTML = `
-    <div class="section-heading"><div><h2>Library floor</h2><p>Hide titles instantly, remove stale catalog records, manage metadata and subtitles.</p></div><div class="section-actions"><button class="admin-button" data-action="refresh-metadata">Refresh missing metadata</button><button class="admin-button primary" data-action="scan">Scan library</button></div></div>
-    <div class="library-toolbar"><input id="librarySearch" class="admin-input" type="search" placeholder="Search this control list..."><span class="status-badge">Removing here does not delete media files</span></div>
+    <div class="section-heading"><div><h2>Catalog management</h2><p>Hide titles instantly, remove stale catalog records, manage metadata and subtitles.</p></div><div class="section-actions"><button class="admin-button" data-action="refresh-metadata">Refresh missing metadata</button><button class="admin-button primary" data-action="scan">Scan library</button></div></div>
+    <div class="library-toolbar"><input id="librarySearch" class="admin-input" type="search" placeholder="Search the library..."><span class="status-badge">Removing here does not delete media files</span></div>
     <div class="tab-strip"><button data-tab="movies" class="${libraryTab === 'movies' ? 'active' : ''}">Movies (${libraryCache.movies.length})</button><button data-tab="shows" class="${libraryTab === 'shows' ? 'active' : ''}">Shows (${libraryCache.shows.length})</button><button data-tab="missing" class="${libraryTab === 'missing' ? 'active' : ''}">Missing / unmatched</button><button data-tab="suggestions" class="${libraryTab === 'suggestions' ? 'active' : ''}">Suggestions (${suggestions.suggestions.filter((item) => item.status === 'pending').length})</button></div>
     <div id="libraryRows" class="catalog-list">${libraryTab === 'movies' ? libraryCache.movies.map(movieRow).join('') : libraryTab === 'shows' ? libraryCache.shows.map(showTree).join('') : libraryTab === 'missing' ? [...libraryCache.movies.filter((item) => item.unmatched || !item.available).map(movieRow), ...libraryCache.shows.filter((item) => item.unmatched).map(showTree)].join('') || empty('No missing or unmatched titles.') : suggestionRows(suggestions.suggestions)}</div>`;
   const staffTab = document.createElement('button');
@@ -196,7 +204,20 @@ async function renderLibrary() {
     target.parentElement.prepend(button);
   });
   bindLibraryEvents();
+  const activeTab = content.querySelector('.tab-strip .active');
+  if (activeTab) centerTab(activeTab);
 }
+
+function centerTab(tab) {
+  const strip = tab.parentElement;
+  const bounds = tab.getBoundingClientRect();
+  const viewport = strip.getBoundingClientRect();
+  strip.scrollLeft += bounds.left + bounds.width / 2 - viewport.left - viewport.width / 2;
+}
+
+window.addEventListener('resize', () => {
+  for (const tab of document.querySelectorAll('.tab-strip .active, .admin-nav .active')) centerTab(tab);
+});
 
 function staffPickRows() {
   return `<p class="staff-pick-help">These shared selections replace the Movies and TV Shows shelves in the Video Store Lobby. Add titles from the Movies or Shows tabs, then arrange them here. Up to 12 per shelf; hidden or unavailable titles are not displayed.</p>${['movies', 'shows'].map((key) => {
@@ -251,6 +272,106 @@ function bindLibraryEvents() {
     libraryTab = button.dataset.tab;
     renderLibrary().catch(handleRenderError);
   }));
+}
+
+async function renderCollections() {
+  const { collections, movies } = await api('/api/admin/collections');
+  content.innerHTML = `<div class="section-heading"><div><h2>Movie collections</h2><p>Arrange films in viewing order. Only available, visible movies appear in the Lobby.</p></div>
+    <button class="admin-button primary" id="newCollection">+ New collection</button></div>
+    <div class="catalog-list">${collections.map((group, index) => `<article class="catalog-row"><div class="catalog-copy"><strong>${escapeHtml(group.name)}</strong><small>${group.movies.length} films</small></div>
+      <div class="catalog-actions"><button class="admin-button" data-edit="${index}">Edit</button>
+      <button class="admin-button danger" data-remove="${index}">Delete</button></div></article>`).join('') || empty('Create your first collection to group movies in the Lobby.')}</div>`;
+  content.querySelector('#newCollection').onclick = () => editCollection(movies);
+  for (const button of content.querySelectorAll('[data-edit]')) button.onclick = () => editCollection(movies, collections[button.dataset.edit]);
+  for (const button of content.querySelectorAll('[data-remove]')) button.onclick = async () => {
+    const group = collections[button.dataset.remove];
+    if (!confirm('Remove "' + group.name + '"? This keeps all movies in your library.')) return;
+    try {
+      await api('/api/admin/collections/' + group.id, { method: 'DELETE' });
+      await loadView(false);
+    } catch (error) { showToast(error.message, true); }
+  };
+}
+
+function editCollection(movies, group = { name: '', movies: [] }) {
+  const dialog = modal(group.id ? 'Edit collection' : 'New collection', 'Select films, then use the arrows to change their order.');
+  const selected = [...group.movies];
+  const catalog = new Map(movies.map((movie) => [movie.id, movie]));
+  dialog.body.innerHTML = `<label>Collection name<input class="admin-input" id="collectionName" maxlength="70" placeholder="Marvel"></label>
+    <div class="collection-columns"><div><h3>Library</h3><input class="admin-input" type="search" aria-label="Search films" placeholder="Search films">
+    <div class="collection-options"></div></div><div><h3 id="selectedCount"></h3><div class="collection-order"></div></div></div>`;
+  const name = dialog.body.querySelector('#collectionName');
+  name.value = group.name;
+  name.focus();
+  const search = dialog.body.querySelector('[type=search]');
+  const options = dialog.body.querySelector('.collection-options');
+  const order = dialog.body.querySelector('.collection-order');
+  function render() {
+    const matching = movies.filter((movie) => movie.title.toLowerCase().includes(search.value.trim().toLowerCase()));
+    options.innerHTML = matching.map((movie) => `<label><input type="checkbox" value="${escapeHtml(movie.id)}" ${selected.includes(movie.id) ? 'checked' : ''}>
+      <span>${escapeHtml(movie.title)} ${escapeHtml((movie.release_date || '').slice(0,4))}${movie.hidden || !movie.available ? ' (not visible)' : ''}</span></label>`).join('') || empty('No matches');
+    dialog.body.querySelector('#selectedCount').textContent = 'Viewing order (' + selected.length + ')';
+    order.innerHTML = selected.map((id, i) => `<div><span>${i+1}. ${escapeHtml(catalog.get(id)?.title)}</span>
+      <button class="admin-button" aria-label="Move up" data-step="-1" data-index="${i}" ${i===0?'disabled':''}>&uarr;</button>
+      <button class="admin-button" aria-label="Move down" data-step="1" data-index="${i}" ${i===selected.length-1?'disabled':''}>&darr;</button>
+      <button class="admin-button danger" aria-label="Remove" data-step="0" data-index="${i}">&times;</button></div>`).join('') || empty('Select films to add them.');
+  }
+  options.onchange = ({ target }) => {
+    if (target.checked) selected.push(target.value);
+    else selected.splice(selected.indexOf(target.value), 1);
+    render();
+  };
+  order.onclick = ({ target }) => {
+    if (!target.matches('button')) return;
+    const index = Number(target.dataset.index), step = Number(target.dataset.step);
+    const [id] = selected.splice(index, 1);
+    if (step) selected.splice(index + step, 0, id);
+    render();
+    order.querySelector(`[data-index="${index+step}"][data-step="${step}"]`)?.focus();
+  };
+  search.oninput = render;
+  render();
+  const save = document.createElement('button');
+  save.className = 'admin-button primary';
+  save.textContent = 'Save collection';
+  save.onclick = async () => {
+    save.disabled = true;
+    try {
+      await api('/api/admin/collections', { method: 'PUT', body: { id: group.id, name: name.value, movies: selected } });
+      dialog.close();
+      showToast('Collection saved.');
+      await loadView(false);
+    } catch (error) { showToast(error.message, true); save.disabled = false; }
+  };
+  dialog.actions.append(save);
+}
+
+async function renderChecks() {
+  const { missing, duplicates } = await api('/api/admin/library/checks');
+  const panel = (title, rows, describe) => `<section class="panel"><div class="panel-title"><h3>${title}</h3><span>${rows.length} found</span></div>
+    ${rows.map((row) => `<article class="compact-row"><div><strong>${escapeHtml(row.title)}</strong>${describe(row)}</div></article>`).join('') || empty('Nothing to review.')}</section>`;
+  content.innerHTML = `<div class="section-heading"><div><h2>Catalog review</h2><p>Checks available files, including hidden titles. Gaps run from episode 1 to the last number on disk, excluding specials. No files are changed.</p></div></div>`
+    + panel('Missing episodes', missing, (row) => '<small>Missing: ' + escapeHtml(row.gaps.join(', ')) + '</small>')
+    + panel('Possible duplicates', duplicates, (row) => row.files.map((file) => '<small>' + escapeHtml(file) + '</small>').join(''));
+}
+
+async function renderDeployments() {
+  const { deployments, telegramEnabled } = await api('/api/admin/deployments');
+  content.innerHTML = `<div class="section-heading"><div><h2>Release history</h2><p>Recorded when production starts with a different build. Restarts of the same build are grouped.</p></div>
+    <span class="status-badge">Telegram imports: ${telegramEnabled ? 'configured' : 'off'}</span></div>
+    ${deployments.map((item, i) => `<section class="panel"><div class="panel-title"><h3>v${escapeHtml(item.version)} / ${escapeHtml(item.revision || item.build.slice(0,10))}</h3>
+    <span>${!i ? 'Latest / ' : ''}${new Date(item.started).toLocaleString()}</span></div>
+    <textarea class="admin-input" rows="3" maxlength="3000" aria-label="Release notes" placeholder="Add release notes...">${escapeHtml(item.notes)}</textarea>
+    <div class="modal-actions"><button class="admin-button" data-notes="${item.id}">Save notes</button></div></section>`).join('') || empty('History starts with the next production deployment.')}`;
+  for (const button of content.querySelectorAll('[data-notes]')) button.onclick = async () => {
+    button.disabled = true;
+    try {
+      const notes = button.closest('.panel').querySelector('textarea').value;
+      await api('/api/admin/deployments/' + button.dataset.notes, { method: 'PATCH', body: { notes } });
+      showToast('Release notes saved.');
+    } catch (error) { showToast(error.message, true); }
+    finally { button.disabled = false; }
+  };
 }
 
 async function renderStreams() {
@@ -432,6 +553,9 @@ async function handleAction(button) {
 }
 
 async function loadView(showLoader = true) {
+  viewRequest?.abort();
+  viewRequest = new AbortController();
+  const request = viewRequest;
   clearInterval(refreshTimer);
   refreshTimer = null;
   if (showLoader) loading();
@@ -439,9 +563,12 @@ async function loadView(showLoader = true) {
   viewTitle.textContent = title;
   viewKicker.textContent = kicker;
   nav.querySelectorAll('button').forEach((button) => button.classList.toggle('active', button.dataset.view === currentView));
+  centerTab(nav.querySelector('.active'));
   try {
-    const renderers = { overview: renderOverview, library: renderLibrary, streams: renderStreams, jobs: renderJobs, markers: renderMarkers, storage: renderStorage, system: renderSystem };
+    const renderers = { overview: renderOverview, library: renderLibrary, streams: renderStreams, jobs: renderJobs, markers: renderMarkers, storage: renderStorage, system: renderSystem,
+      collections: renderCollections, checks: renderChecks, deployments: renderDeployments };
     await renderers[currentView]();
+    if (request.signal.aborted) return;
     serverPulse.classList.add('online');
     serverState.textContent = 'Server online';
     lastUpdated.textContent = `Updated ${new Date().toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' })}`;
@@ -454,6 +581,7 @@ async function loadView(showLoader = true) {
 }
 
 function handleRenderError(error) {
+  if (error.name === 'AbortError') return;
   serverPulse.classList.remove('online');
   serverState.textContent = 'Needs attention';
   content.innerHTML = `<div class="empty-state"><div><h2>Could not load this control room</h2><p>${escapeHtml(error.message || 'The server did not respond.')}</p></div></div>`;
@@ -463,6 +591,8 @@ nav.addEventListener('click', (event) => {
   const button = event.target.closest('[data-view]');
   if (!button) return;
   currentView = button.dataset.view;
+  history.replaceState(null, '', '#' + currentView);
+  window.scrollTo(0, 0);
   loadView();
 });
 

@@ -1,4 +1,5 @@
 const express = require('express');
+const club = require('./club-store');
 const fs = require('fs');
 const os = require('os');
 const path = require('path');
@@ -83,6 +84,7 @@ const BACKUP_DIR = path.join(DATA_DIR, 'backups');
 const DAILY_BACKUP = resolveBoolean('MYFLIX_DAILY_BACKUP', false);
 const CACHE_LIMIT_GB = Math.max(0, Number(resolveEnvValue('HLS_CACHE_GB', '0')) || 0);
 const revision = resolveEnvValue('MYFLIX_REVISION', '');
+const telegram = { token: resolveEnvValue('MYFLIX_TELEGRAM_TOKEN', ''), chat: resolveEnvValue('MYFLIX_TELEGRAM_CHAT', '') };
 const release = {
   version: require('./package.json').version,
   revision: /^[a-f0-9]{7,40}$/i.test(revision) ? revision.slice(0, 12) : null,
@@ -275,6 +277,7 @@ function createApp(options = {}) {
       progressTimer.unref?.();
       try {
         const result = await scanner.scan();
+        if (result.started) void club.notifyImports(telegram, result.status, scanner.importTitles || []);
         if (analyzeIntros && tools.fingerprint?.available) introDetector.start();
         return result.status;
       } finally {
@@ -448,8 +451,9 @@ function createApp(options = {}) {
     playback: { default: 'direct', compatibilityFallback: !!tools.ffmpeg?.available },
   }));
 
-  app.get('/api/account/me', (req, res) => res.json({
+  app.get('/api/account/me', (req, res) => res.set('Cache-Control', 'private, no-store').json({
     ok: true,
+    preferences: club.preferences(req.account?.user?.id),
     authenticated: !!req.account?.user,
     user: req.account?.user || null,
     allowSignup: ALLOW_SIGNUP,
@@ -483,6 +487,12 @@ function createApp(options = {}) {
   app.get('/api/account/stats', requireAccount, (req, res) => (
     res.json({ ok: true, stats: getViewingStats(req.account.user.id) })
   ));
+  app.patch('/api/account/preferences', requireAccount, (req, res) => {
+    if (req.body?.ownerId !== req.account.user.id) return res.status(409).json({ error: 'Account changed. Reload the page.' });
+    const preferences = club.savePreferences(req.account.user.id, req.body?.patch);
+    if (!preferences) return res.status(400).json({ error: 'Invalid account preference.' });
+    return res.json({ ok: true, preferences });
+  });
   app.get('/api/account/suggestions', requireAccount, (req, res) => (
     res.json({ ok: true, suggestions: listMediaSuggestions(req.account.user.id) })
   ));
@@ -508,6 +518,7 @@ function createApp(options = {}) {
     return res.send(data);
   };
   app.get('/api/library', optionalLibraryAuth, sendLibrary);
+  app.get('/api/collections', optionalLibraryAuth, (_req, res) => res.json({ collections: club.collections() }));
   app.get('/library', optionalLibraryAuth, sendLibrary);
 
   app.post('/api/account/progress', requireAccount, (req, res) => {
@@ -639,6 +650,29 @@ function createApp(options = {}) {
     return res.status(202).json({ ok: true, ...result });
   });
   app.get('/api/admin/library/scan/status', requireAdmin, (_req, res) => res.json({ ok: true, status: scanner.getStatus() }));
+  app.get('/api/admin/collections', requireAdmin, (_req, res) => {
+    const movies = getDb().prepare("SELECT id, title, release_date, poster_path, hidden, available FROM media_items WHERE media_type='movie' ORDER BY title").all();
+    res.json({ collections: club.collections(true), movies });
+  });
+  app.put('/api/admin/collections', requireAdmin, (req, res) => {
+    if (!club.saveCollection(req.body)) return res.status(400).json({ error: 'Use a unique name and up to 500 different catalog movies.' });
+    return res.json({ ok: true });
+  });
+  app.delete('/api/admin/collections/:id', requireAdmin, (req, res) => {
+    const result = getDb().prepare('DELETE FROM movie_collections WHERE id=?').run(req.params.id);
+    return res.status(result.changes ? 200 : 404).json({ ok: !!result.changes });
+  });
+  app.get('/api/admin/library/checks', requireAdmin, (_req, res) => res.json(club.libraryChecks()));
+  app.get('/api/admin/deployments', requireAdmin, (_req, res) => res.json({
+    deployments: getDb().prepare('SELECT * FROM deployment_history ORDER BY id DESC LIMIT 100').all(),
+    telegramEnabled: !!(telegram.token && telegram.chat),
+  }));
+  app.patch('/api/admin/deployments/:id', requireAdmin, (req, res) => {
+    const notes = req.body?.notes;
+    if (typeof notes !== 'string' || notes.length > 3000) return res.status(400).json({ error: 'Limit notes to 3000 characters.' });
+    const result = getDb().prepare('UPDATE deployment_history SET notes=? WHERE id=?').run(notes.trim(), req.params.id);
+    return res.status(result.changes ? 200 : 404).json({ ok: !!result.changes });
+  });
   app.get('/api/admin/library/manage', requireAdmin, (_req, res) => (
     res.json({ ok: true, library: getAdminLibraryTree() })
   ));
@@ -794,6 +828,7 @@ function createApp(options = {}) {
     app,
     scanner,
     services: { hlsManager, introDetector, jobManager, streamManager, tools },
+    build: webAssets.version,
     startLibraryScan,
   };
 }
@@ -825,6 +860,9 @@ async function startServer(options = {}) {
   const server = await new Promise((resolve) => {
     const listener = app.listen(PORT, '0.0.0.0', () => resolve(listener));
   });
+  if (NODE_ENV === 'production') {
+    club.recordDeployment({ ...release, build: created.build }, resolveEnvValue('MYFLIX_RELEASE_NOTES', ''));
+  }
   console.log(`MyFlix server running on http://localhost:${PORT}`);
   for (const [name, entries] of Object.entries(os.networkInterfaces())) {
     for (const entry of entries || []) {

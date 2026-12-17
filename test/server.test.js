@@ -545,3 +545,95 @@ test('Staff Picks are admin-only, validated, ordered and persisted for all viewe
   assert.equal((await put({ movies: [], shows: [] })).status, 200);
   assert.ok((await fetch(`${baseUrl}/api/library`).then((response) => response.json())).every((item) => item.staffPickOrder === null));
 });
+
+async function clubRequest(url, token, method = 'GET', body) {
+  return fetch(baseUrl + url, {
+    method, headers: { Authorization: 'Bearer ' + token, 'Content-Type': 'application/json' },
+    body: body ? JSON.stringify(body) : undefined,
+  });
+}
+
+test('shared collections require an admin, preserve order, and omit hidden movies', async () => {
+  const url = '/api/admin/collections';
+  const { movies } = await (await clubRequest(url, adminSessionToken)).json();
+  const ids = movies.map((item) => item.id).reverse();
+  assert.ok(ids.length);
+  const group = { name: 'Sample collection', movies: ids };
+  assert.equal((await clubRequest(url, normalSessionToken, 'PUT', group)).status, 403);
+  assert.equal((await clubRequest(url, adminSessionToken, 'PUT', { ...group, movies: ['invalid'] })).status, 400);
+  assert.equal((await clubRequest(url, adminSessionToken, 'PUT', group)).status, 200);
+  const list = async () => (await fetch(baseUrl+'/api/collections').then((res) => res.json())).collections;
+  const [saved] = await list();
+  assert.deepEqual(saved.movies, ids);
+  const { setCatalogVisibility } = require('../media-store');
+  setCatalogVisibility({ scope: 'movie', id: ids[0] }, true);
+  assert.deepEqual((await list())[0]?.movies || [], ids.slice(1));
+  setCatalogVisibility({ scope: 'movie', id: ids[0] }, false);
+  assert.equal((await clubRequest(url + '/' + saved.id, adminSessionToken, 'DELETE')).status, 200);
+  assert.deepEqual(await list(), []);
+  assert.equal((await (await clubRequest(url, adminSessionToken)).json()).movies.length, ids.length);
+});
+
+test('theme, banner and spoiler preferences belong only to the signed-in user', async () => {
+  const me = async (token) => (await clubRequest('/api/account/me', token)).json();
+  const ownerId = (await me(normalSessionToken)).user.id;
+  const banner = (await (await clubRequest('/api/admin/collections', adminSessionToken)).json()).movies[0].id;
+  const patch = { theme:'video-store', banner, personalized:false, spoilers:true };
+  const save = (token, fields) => clubRequest('/api/account/preferences', token, 'PATCH', { ownerId, patch:fields });
+  assert.equal((await save(adminSessionToken, patch)).status, 409);
+  assert.equal((await save(normalSessionToken, { banner:'invalid' })).status, 400);
+  assert.equal((await save(normalSessionToken, patch)).status, 200);
+  assert.deepEqual((await me(normalSessionToken)).preferences, patch);
+  assert.deepEqual((await me(adminSessionToken)).preferences, {});
+});
+
+test('library checks handle overlapping double episodes, missing numbers and duplicate movies', async () => {
+  const url = '/api/admin/library/checks';
+  assert.equal((await clubRequest(url, normalSessionToken)).status, 403);
+  const { getDb } = require('../media-store');
+  const db = getDb();
+  db.exec('SAVEPOINT checks_test');
+  try {
+    const item = db.prepare("SELECT * FROM media_items WHERE media_type='episode' LIMIT 1").get();
+    const film = db.prepare("SELECT * FROM media_items WHERE media_type='movie' LIMIT 1").get();
+    const duplicate = (source, id, values) => {
+      const row = { ...source, id, filename:id, file_path:id, relative_path:id, ...values };
+      db.prepare('INSERT INTO media_items ('+Object.keys(row).join(',')+') VALUES ('+Object.keys(row).map(()=>'?').join(',')+')').run(...Object.values(row));
+    };
+    duplicate(item, 'double', { season_number:9, episode_number:1, episode_end_number:2 });
+    duplicate(item, 'overlap', { season_number:9, episode_number:2 });
+    duplicate(item, 'later', { season_number:9, episode_number:5 });
+    duplicate(film, 'secondCopy', {});
+    const check = await (await clubRequest(url, adminSessionToken)).json();
+    assert.deepEqual(check.missing.find((entry) => entry.title.endsWith('Season 9')).gaps, ['3-4']);
+    assert.ok(check.duplicates.some((entry) => entry.files.includes('secondCopy')));
+    assert.ok(check.duplicates.some((entry) => entry.files.includes('overlap') && entry.files.includes('double')));
+  } finally { db.exec('ROLLBACK TO checks_test; RELEASE checks_test'); }
+});
+
+test('production history coalesces restarts and supports admin release notes', async () => {
+  const { recordDeployment } = require('../club-store');
+  const url = '/api/admin/deployments';
+  const sample = { version:'1', revision:null, build:'test1' };
+  recordDeployment(sample);
+  recordDeployment(sample);
+  recordDeployment({ ...sample, build:'test2' });
+  const get = async () => (await (await clubRequest(url, adminSessionToken)).json()).deployments;
+  const saved = await get();
+  assert.equal(saved.length, 2);
+  assert.equal((await clubRequest(url, normalSessionToken)).status, 403);
+  await clubRequest(url + '/' + saved[0].id, adminSessionToken, 'PATCH', { notes:'Updated collection editor' });
+  assert.equal((await get())[0].notes, 'Updated collection editor');
+});
+
+test('import notifications are opt-in and summarize new titles only', async () => {
+  const { notifyImports } = require('../club-store');
+  const messages = [];
+  const mock = async (_, options) => { messages.push(JSON.parse(options.body)); return { ok:true }; };
+  const config = { token:'test', chat:'example' };
+  await notifyImports({}, { new:1 }, ['A'], mock);
+  await notifyImports(config, { new:0 }, [], mock);
+  await notifyImports(config, { new:2 }, ['Film','Series S1E2'], mock);
+  assert.equal(messages.length,1);
+  assert.match(messages[0].text,/Film\nSeries S1E2/);
+});

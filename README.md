@@ -135,6 +135,20 @@ The media USB is mounted read-only. MyFlix never renames, deletes, or writes vid
 - To identify deployed commits in Admin, pass `MYFLIX_REVISION=$(git rev-parse HEAD)` to the Compose command. Otherwise the overview shows a hash of the web build alongside the app version.
 - Viewing time from before schema version 8 is a one-time estimate based on saved positions. The updated web player counts actual playback separately, including rewatches. Take a fresh backup before upgrading.
 
+## Collections and viewer preferences
+
+Schema version 9 adds movie collections, viewer preferences and production release history. Back up the database before upgrading. No media files are changed.
+
+- In **Admin > Collections**, select movies and arrange the order. Collections are shared. Empty collections, hidden movies and offline movies are omitted in the Lobby. Removing a collection leaves the movies untouched.
+- **Library checks** reports potential duplicates by TMDB ID or title/year and overlapping episode numbers. It checks gaps from episode 1 to the highest available episode within each season, not unaired or trailing episodes. Season zero is excluded from gaps.
+- **Account > My suggestions** shows review status and links to a title when its TMDB ID matches an available library entry. Use **Account > Choose banner** to select library art.
+- Signed-in web viewers sync their theme, banner, spoiler mode and personalized Lobby setting across browsers on this server. Recommendations use shared genres, viewing progress, favorites and collection membership, without sending viewing activity to third parties.
+
+### Import notifications and releases
+
+- To enable Telegram summaries, set `MYFLIX_TELEGRAM_TOKEN` and `MYFLIX_TELEGRAM_CHAT` in the server's private environment and recreate the container. Give the bot permission to post to the selected chat. One message per scan includes the number of imported items and up to twelve titles. The initial scan also counts. Leave either variable unset to disable. Keep the token out of Git and logs.
+- **Admin > Deployments** records production starts when the revision, version or web build differs from the previous entry. Supply `MYFLIX_REVISION` for each deployment (especially backend-only releases). Optionally supply `MYFLIX_RELEASE_NOTES` or edit notes in Admin. This is not a record of failed builds or releases that predate this version.
+
 ## TMDB
 
 The library works without TMDB. When configured, automatic matching uses cleaned titles, optional filename years, title similarity, original titles, and an ambiguity margin. Strong matches are stored in SQLite; uncertain results remain unmatched instead of accepting the first search result.

@@ -810,8 +810,8 @@ function getShowGroups() {
         name: item.showName || item.title || 'TV Show',
         posterPath: item.posterPath || null,
         customPosterPath: item.customPosterTmdbPath || null,
-        backdropPath: item.backdropPath || null,
-        overview: item.overview || null,
+        backdropPath: item.showBackdropPath || (!Club.spoilers() && item.backdropPath) || null,
+        overview: item.showOverview || (!Club.spoilers() && item.overview) || null,
         releaseDate: item.releaseDate || null,
         rating: Number.isFinite(item.rating) ? item.rating : null,
         runtime: Number.isFinite(item.runtime) ? item.runtime : null,
@@ -826,8 +826,10 @@ function getShowGroups() {
     if (!Number.isFinite(group.tmdbId) && Number.isFinite(item.tmdbId)) group.tmdbId = item.tmdbId;
     if (!group.posterPath && item.posterPath) group.posterPath = item.posterPath;
     if (!group.customPosterPath && item.customPosterTmdbPath) group.customPosterPath = item.customPosterTmdbPath;
-    if (!group.backdropPath && item.backdropPath) group.backdropPath = item.backdropPath;
-    if (!group.overview && item.overview) group.overview = item.overview;
+    if (!Club.spoilers()) {
+      if (!group.backdropPath && item.backdropPath) group.backdropPath = item.backdropPath;
+      if (!group.overview && item.overview) group.overview = item.overview;
+    }
     if (!group.releaseDate && item.releaseDate) group.releaseDate = item.releaseDate;
     if (!Number.isFinite(group.rating) && Number.isFinite(item.rating)) group.rating = item.rating;
     if (!Number.isFinite(group.runtime) && Number.isFinite(item.runtime)) group.runtime = item.runtime;
@@ -1782,6 +1784,8 @@ function renderSettings() {
     panel.append(title);
   }
   panel.appendChild(buildPreferenceToggle('Cinema sound effects', getCinemaSoundsEnabled(), setCinemaSoundsEnabled));
+  panel.appendChild(buildPreferenceToggle('Hide episode spoilers', Club.spoilers(), (enabled) => Club.save({ spoilers: enabled })));
+  if (currentUser) panel.appendChild(buildPreferenceToggle('Personalized Lobby', Club.personalized(), (enabled) => Club.save({ personalized: enabled })));
   panel.appendChild(buildPreferenceToggle('Autoplay next episode', playback.read('autoplay') === '1',
     (enabled) => playback.write('autoplay', enabled ? '1' : '0')));
 
@@ -1814,7 +1818,7 @@ function createAppearancePanel() {
   heading.id = 'appearanceHeading';
   heading.textContent = 'Appearance';
   const hint = document.createElement('p');
-  hint.textContent = currentUser ? 'Your theme is remembered for your account on this browser.' : 'Your theme is remembered for guest browsing on this device.';
+  hint.textContent = currentUser ? 'Your theme follows your account across browsers.' : 'Your theme is remembered for guest browsing on this device.';
   const group = document.createElement('div');
   group.className = 'theme-picker';
   group.setAttribute('role', 'radiogroup');
@@ -1843,6 +1847,7 @@ function createAppearancePanel() {
     description.textContent = theme.description;
     input.addEventListener('change', () => {
       window.MyFlixThemes.select(theme.id);
+      if (currentUser) Club.save({ theme: theme.id });
       renderCurrentView();
       document.querySelector(`[data-choice="${theme.id}"] input`)?.focus();
     });
@@ -2134,7 +2139,8 @@ function renderAccount() {
   }
 
   if (MyFlixThemes.current.id === 'video-store') VideoStore.decorateMembership(card);
-  page.appendChild(card);
+  if (currentUser) Club.account(page, card);
+  else page.appendChild(card);
 
   if (!currentUser) {
     return;
@@ -2237,7 +2243,7 @@ function createAdminScanPanel() {
   markersButton.addEventListener('click', openPlaybackMarkerManager);
   const dashboardButton = document.createElement('button');
   dashboardButton.className = 'solid-btn';
-  dashboardButton.textContent = 'Open Projection Booth';
+  dashboardButton.textContent = 'Open Admin';
   dashboardButton.addEventListener('click', () => { window.location.href = '/admin'; });
 
   const refreshStatus = async () => {
@@ -2788,14 +2794,17 @@ function openAuthModal(mode) {
 }
 
 async function loadSessionUser() {
+  let preferences;
   try {
     const result = await apiRequest('/api/account/me');
+    preferences = result?.preferences;
     currentUser = result?.authenticated ? result.user : null;
     allowSignup = result?.allowSignup !== false;
   } catch (err) {
     currentUser = null;
   }
   window.MyFlixThemes.useAccount(currentUser);
+  Club.useAccount(preferences);
   playback.setOwner(currentUser?.id ?? null);
   setSubtitleFontSize(getSubtitleFontSize());
   const owner = currentUser ? `user:${currentUser.id}` : 'guest';
@@ -2807,7 +2816,7 @@ async function loadSessionUser() {
 async function loadLibrary({ render = true } = {}) {
   statusText.textContent = 'Loading library...';
   try {
-    const res = await fetch('/api/library');
+    const [res] = await Promise.all([fetch('/api/library'), Club.loadCollections()]);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     libraryItems = normalizeEpisodeRangesInLibrary(await res.json());
     playback.restore();
@@ -3535,6 +3544,7 @@ function renderMovieDetailCard(item, meta) {
   card.appendChild(body);
   content.appendChild(card);
   if (MyFlixThemes.current.id === 'video-store') VideoStore.decorateDetails(card, item);
+  Club.related(item);
 }
 
 function renderShowDetailCard(group, meta) {
@@ -3746,6 +3756,20 @@ function renderShowDetailCard(group, meta) {
       overview.textContent = episodeView.overview || 'No episode description available.';
 
       const episodeWatchPercent = getWatchPercent(episode);
+      if (episodeWatchPercent < 100 && Club.spoilers()) {
+        row.classList.add('spoiler-safe');
+        overview.setAttribute('aria-hidden', 'true');
+        thumb.alt = '';
+        const reveal = document.createElement('button');
+        reveal.className = 'episode-reveal';
+        reveal.textContent = 'Reveal episode';
+        reveal.onclick = () => {
+          row.classList.remove('spoiler-safe');
+          overview.removeAttribute('aria-hidden');
+          reveal.remove();
+        };
+        left.append(reveal);
+      }
       let progressWrap = null;
       if (episodeWatchPercent > 0) {
         progressWrap = document.createElement('div');
@@ -3785,6 +3809,10 @@ function renderShowDetailCard(group, meta) {
       play.className = 'episode-play';
       play.innerHTML = `${getPlayerIconSvg('play')}<span>Play</span>`;
       play.addEventListener('click', () => beginPlayback(() => openPlayer(episodeView)));
+      if (episode.available === false || !episode.streamUrl) {
+        play.textContent = 'Offline';
+        play.disabled = true;
+      }
 
       left.appendChild(label);
       if (progressWrap) left.appendChild(progressWrap);
@@ -3866,6 +3894,7 @@ function renderShowDetailCard(group, meta) {
   }
 
   content.appendChild(episodeList);
+  Club.related(group);
 }
 
 async function openMovieDetails(item, updateLocation = true) {
@@ -3983,6 +4012,7 @@ function renderCurrentViewContent() {
 
   if (currentView === 'home') {
     renderHome();
+    Club.home();
     return;
   }
   if (currentView === 'movies') {

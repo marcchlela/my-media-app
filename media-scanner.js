@@ -279,6 +279,7 @@ class MediaScanner {
 
   async scan() {
     if (this.running) return { started: false, status: this.getStatus() };
+    this.importTitles = [];
     this.running = true;
     this.status = {
       running: true,
@@ -452,7 +453,12 @@ class MediaScanner {
     if (unchanged && Object.keys(metadata).length) this.status.updated += 1;
     else if (unchanged) this.status.unchanged += 1;
     else if (existing) this.status.updated += 1;
-    else this.status.new += 1;
+    else {
+      this.status.new += 1;
+      if (this.importTitles?.length < 12) this.importTitles.push(show
+        ? show.title + ' S' + tvInfo.season + 'E' + tvInfo.episode + (tvInfo.episodeEnd ? '-E' + tvInfo.episodeEnd : '')
+        : saved.title);
+    }
   }
 }
 

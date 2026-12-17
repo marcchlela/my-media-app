@@ -4,7 +4,7 @@ const path = require('path');
 const { ensureDatabase } = require('./account-store');
 const { normalizeComparable } = require('./media-utils');
 
-const CATALOG_SCHEMA_VERSION = 8;
+const CATALOG_SCHEMA_VERSION = 9;
 const initialized = new WeakSet();
 
 function now() {
@@ -173,6 +173,23 @@ function migrateCatalogSchema(db = ensureDatabase()) {
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
 
+    CREATE TABLE IF NOT EXISTS viewer_preferences (
+      user_id INTEGER PRIMARY KEY REFERENCES users(id) ON DELETE CASCADE,
+      preferences TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS movie_collections (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      name TEXT NOT NULL UNIQUE COLLATE NOCASE,
+      movies TEXT NOT NULL
+    );
+    CREATE TABLE IF NOT EXISTS deployment_history (
+      id INTEGER PRIMARY KEY AUTOINCREMENT,
+      started INTEGER NOT NULL,
+      version TEXT NOT NULL,
+      revision TEXT,
+      build TEXT NOT NULL,
+      notes TEXT NOT NULL DEFAULT ''
+    );
     CREATE TABLE IF NOT EXISTS media_suggestions (
       id TEXT PRIMARY KEY,
       user_id INTEGER NOT NULL,
@@ -685,6 +702,8 @@ function getPublicLibrary(userId = null) {
       showId: row.show_id || null,
       showKey: row.show_id ? `show:${row.show_id}` : null,
       showName: row.show_title || null,
+      showBackdropPath: row.show_backdrop_path || null,
+      showOverview: row.show_overview || null,
       episode: isShow ? {
         season: row.season_number,
         episode: row.episode_number,
@@ -942,7 +961,7 @@ function getAdminLibraryTree() {
     });
   }
   const movies = db.prepare(`
-    SELECT id, title, hidden, available, tmdb_id, poster_path, file_size, duration_seconds,
+    SELECT id, title, hidden, available, tmdb_id, poster_path, file_size, duration_seconds, release_date,
            CASE WHEN tmdb_id IS NULL THEN 1 ELSE 0 END AS unmatched
     FROM media_items WHERE media_type = 'movie' ORDER BY title
   `).all().map((row) => ({ ...row, hidden: !!row.hidden, available: !!row.available, unmatched: !!row.unmatched, subtitles: subtitlesByMedia.get(row.id) || [], subtitleCount: (subtitlesByMedia.get(row.id) || []).length }));
@@ -1171,6 +1190,7 @@ function listMediaSuggestions(userId = null) {
     note: row.note,
     status: row.status,
     createdAt: row.created_at,
+    updatedAt: row.updated_at,
     user: { id: row.user_id, name: `${row.first_name} ${row.last_name}`.trim(), email: row.email },
   }));
 }

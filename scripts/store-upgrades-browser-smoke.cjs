@@ -76,7 +76,11 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
     assert.deepEqual(picks.movies, ['media_7', 'media_0', 'media_2']);
     await admin.screenshot({ path: path.join(output, 'store-staff-picks-admin-1440.png') });
     await admin.setViewportSize({ width: 390, height: 850 });
-    await admin.screenshot({ path: path.join(output, 'store-staff-picks-admin-390.png') });
+    await admin.waitForFunction(() => {
+      const active = document.querySelector('.tab-strip .active');
+      const tab = active.getBoundingClientRect(), strip = active.parentElement.getBoundingClientRect();
+      return tab.left >= strip.left - 1 && tab.right <= strip.right + 1;
+    }, null, { timeout: 3000 });
     assert.equal(await admin.evaluate(() => document.documentElement.scrollWidth > innerWidth + 1), false);
     await admin.screenshot({ path: path.join(output, 'store-staff-picks-admin-390.png') });
     await viewer.reload(); await viewer.waitForSelector('.store-window');
