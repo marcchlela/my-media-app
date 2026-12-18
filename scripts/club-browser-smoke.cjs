@@ -67,6 +67,8 @@ async function drag(page, selector, from, to) {
     };
     await page.route('**/api/**', async (route) => {
       const req = route.request(), name = new URL(req.url()).pathname;
+      if (name === '/api/account/wrapped/2026' && api[name] === null)
+        return route.fulfill({status:503,json:{error:'Temporarily unavailable'}});
       if (name === '/api/admin/collections' && req.method() === 'PUT') {
         const {art,...group}=req.postDataJSON();
         api['/api/collections/1/art']=art;
@@ -113,7 +115,15 @@ async function drag(page, selector, from, to) {
       const site = width>700 ? '' : '/mobile';
       await page.goto(base+(site || '/desktop'));
       await shot('recap-lobby-'+width,'.recap-ticket');
+      api['/api/account/wrapped/2026']={first:null,plays:0};
       await page.locator('.recap-ticket').click();
+      await shot('wrapped-empty-'+width,'.recap-action');
+      await page.getByRole('button',{name:'Back to Lobby',exact:true}).click();
+      api['/api/account/wrapped/2026']=null;
+      await page.locator('.recap-ticket').click();
+      await page.getByRole('heading',{name:'Intermission'}).waitFor();
+      api['/api/account/wrapped/2026']=recap;
+      await page.getByRole('button',{name:'Try again'}).click();
       await shot('intro-'+width,'.recap-big');
       assert.equal(await page.locator('.recap-page').count(),9);
       for (const index of [4,5,8]) {

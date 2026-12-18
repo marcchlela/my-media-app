@@ -139,8 +139,20 @@ const Recap = (() => {
     close.onclick=()=>modal.close();
     const flow=node('div','recap-flow');
     flow.tabIndex=0;
-    const status=node('p','recap-state','Developing your film...');
+    const status=node('section','recap-page recap-dark recap-intro');
     status.setAttribute('role','status');
+    function message(heading,detail,label,action) {
+      const inner=node('div','recap-inner');
+      inner.append(reel(),node('small','recap-kicker','MyFlix Wrapped / 2026'),
+        node('h2','recap-big',heading),node('p','recap-copy',detail));
+      if (action) {
+        const button=node('button','recap-action',label);
+        button.onclick=action;
+        inner.append(button);
+      }
+      status.replaceChildren(inner);
+    }
+    message('Developing your film','Gathering your recorded screenings.');
     flow.append(status);
     modal.append(close,flow);
     document.body.append(modal);
@@ -150,11 +162,13 @@ const Recap = (() => {
       const from=new Date(2026,0,1).getTime(), to=new Date(2027,0,1).getTime();
       const data=await apiRequest('/api/account/wrapped/2026?from='+from+'&to='+to);
       if (!modal.open || user.id!==currentUser?.id) return modal.close();
-      if (!data.first) {
-        status.textContent='Your 2026 reel is waiting for its first recorded screening. Older viewing totals have no dates, so they stay out of Wrapped.';
+      if (data.first === null && data.plays === 0) {
+        message('Your opening night awaits','No dated screenings for this account in 2026 yet. Watch a title while signed in, then come back after your progress saves. Older watch totals have no dates, so they stay out of this recap.','Back to Lobby',()=>modal.close());
         return;
       }
+      if (!Number.isFinite(data.first) || !data.plays) throw new Error('Invalid recap');
       await document.fonts.load('800 80px "Recap Sign"').catch(()=>{});
+      if (!modal.open || user.id!==currentUser?.id) return;
       status.remove();
       const sections=chapters(data,user.firstName || 'Viewer',flow);
       const dots=node('nav','recap-dots');
@@ -168,15 +182,22 @@ const Recap = (() => {
       modal.append(dots);
       function highlight() {
         const at=flow.scrollTop+flow.clientHeight/2;
-        const index=sections.findLastIndex(section=>section.offsetTop<=at);
+        let index=sections.length-1;
+        while(index>0 && sections[index].offsetTop>at) index--;
         buttons.forEach((dot,i)=>dot.setAttribute('aria-current',String(i===index)));
       }
       flow.onscroll=highlight;
       highlight();
       flow.focus();
-    } catch {
+    } catch (error) {
+      if (!modal.open || user.id!==currentUser?.id) return modal.close();
+      modal.querySelector('.recap-dots')?.remove();
       flow.replaceChildren(status);
-      status.textContent='Could not load Wrapped. Close and reopen to try again.';
+      if (error.status===401) {
+        message('Sign in again','Your session has expired. Sign back in to see your private recap.','Go to Account',()=>{modal.close();navigateLibrary('account');});
+      } else {
+        message('Intermission','We couldn\u2019t open your recap. This is a loading error, not a sign that your watch history is empty.','Try again',()=>{modal.close();open(user);});
+      }
     }
   }
   return { mount };

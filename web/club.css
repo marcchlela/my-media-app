@@ -48,6 +48,14 @@ body[data-app-theme='video-store'] .club-profile-art {
 @media(max-width:650px) {
   body[data-app-theme='video-store'] .club-profile-art { mask-image:linear-gradient(to bottom,black 74px,transparent 214px); }
 }
+@media(min-width:651px) {
+  /* Add exposure only on the artwork side, above the membership-card footer. */
+  body[data-app-theme='video-store'] .club-profile-art {
+    mask-image:radial-gradient(ellipse 50% 48% at 96% 45%,black 35%,transparent 100%),
+      linear-gradient(to right,transparent 12%,#0004 52%,black),linear-gradient(to top,transparent 8%,black 67%);
+    mask-composite:add,intersect;
+  }
+}
 .club-banner img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:center 32%; }
 body .club-change { position:relative; color:white; border:1px solid #ffffff85; padding:10px 16px; border-radius:5px; font-weight:600; background:#101827de; cursor:pointer; }
 .club-requests { padding:16px 20px; border:1px solid var(--line); border-radius:5px; background:var(--surface,#201612); }
@@ -76,7 +84,7 @@ body .episode-reveal { cursor:pointer; background:var(--surface,#251917); color:
 .club-notice { position:fixed; inset:auto 5% 15%; z-index:9999; margin:auto; width:fit-content; background:#321d17; color:#fff; border-radius:7px; padding:14px; }
 @media (prefers-reduced-motion:no-preference) {
   .club-tile,.club-stack,.club-change,.episode-reveal { transition:transform .18s ease; }
-  .club-tile:hover,.club-stack:hover { transform:translateY(-4px); }
+  body:not([data-app-theme='video-store']) :is(.club-tile,.club-stack):hover { transform:translateY(-4px); }
   .club-change:hover,.episode-reveal:hover { transform:translateY(-2px); }
   .club-tile:active,.club-stack:active,.club-change:active,.episode-reveal:active { transform:scale(.97); }
 }

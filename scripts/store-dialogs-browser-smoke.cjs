@@ -9,7 +9,7 @@ const csp = "default-src 'self'; img-src 'self' data: https://image.tmdb.org; me
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
   const base = `http://127.0.0.1:${server.address().port}`;
   const browser = await chromium.launch({ executablePath: process.env.MYFLIX_BROWSER_PATH || 'C:/Users/User/AppData/Local/ms-playwright/chromium-1234/chrome-win64/chrome.exe', headless: true });
-  let releaseApp;
+  let releaseApp, releaseFont;
   const gate = new Promise((resolve) => { releaseApp = resolve; });
   let page;
   try {
@@ -48,6 +48,11 @@ const csp = "default-src 'self'; img-src 'self' data: https://image.tmdb.org; me
       await route.fulfill({ response, headers: { ...response.headers(), 'content-security-policy': csp } });
     });
     await context.route('**/web/app.js', async (route) => { await gate; await route.continue(); });
+    const fontGate = new Promise(resolve => { releaseFont = resolve; });
+    await context.route('**/barlow-condensed-latin-800-normal.woff2', async route => {
+      await fontGate;
+      await route.continue();
+    });
     page = await context.newPage(); const errors = [];
     page.on('pageerror', (error) => errors.push(error.message));
     await page.goto(`${base}/desktop`, { waitUntil: 'commit' });
@@ -55,6 +60,21 @@ const csp = "default-src 'self'; img-src 'self' data: https://image.tmdb.org; me
     assert.equal(await page.locator('body').getAttribute('data-app-theme'), 'video-store', 'Saved body theme is applied before app.js or account fetch');
     assert.equal(await page.locator('.navbar').evaluate((node) => getComputedStyle(node).backgroundColor), 'rgb(21, 61, 133)');
     assert.deepEqual(await page.evaluate(() => [...new Set(window.themeFrames)]), ['video-store']);
+    const checkLabels = () => page.locator('.nav-label').evaluateAll(labels => labels.every(label => {
+      const rect = label.getBoundingClientRect();
+      const button = label.closest('button').getBoundingClientRect();
+      return rect.right <= button.right && rect.height <= parseFloat(getComputedStyle(label).lineHeight) + 1;
+    }));
+    assert.equal(await page.evaluate(() => document.fonts.check('800 21px "MyFlix Store Sign"')), false);
+    // Playwright screenshots wait for document.fonts.ready, which would deadlock the gate.
+    const session = await context.newCDPSession(page);
+    const frame = await session.send('Page.captureScreenshot', { format:'png' });
+    await session.detach();
+    require('node:fs').writeFileSync(path.join(output, 'store-startup-fallback-1440.png'), Buffer.from(frame.data,'base64'));
+    assert.equal(await checkLabels(), true, 'Labels fit on one line before the display font arrives');
+    releaseFont();
+    await page.evaluate(() => document.fonts.load('800 21px "MyFlix Store Sign"'));
+    assert.equal(await checkLabels(), true, 'Labels still fit with the display font');
     await page.screenshot({ path: path.join(output, 'store-startup-before-app-1440.png') });
     releaseApp(); await page.waitForSelector('.store-window');
     await page.reload(); await page.waitForSelector('.store-window');
@@ -123,6 +143,7 @@ const csp = "default-src 'self'; img-src 'self' data: https://image.tmdb.org; me
     await context.close();
     console.log(JSON.stringify({ ok: true, checked: 'strict-CSP saved-theme first paint and refresh, Video Store wheel/hub/spin timing, centered text, responsive result posters, suggestion hover/submission and missing artwork, 1440/390/360 layouts, reduced motion', screenshots: output }, null, 2));
   } catch (error) {
+    releaseFont?.();
     if (page && !page.isClosed()) await page.screenshot({ path: path.join(output, 'store-dialog-failure.png') }).catch(() => {});
     throw error;
   } finally { releaseApp(); await browser.close(); await new Promise((resolve) => server.close(resolve)); }

@@ -90,6 +90,8 @@ dialog.recap-modal {
 }
 .recap-modal .recap-close:hover { scale:1.1; }
 .recap-modal .recap-close:active { scale:.9; }
+.recap-modal button.recap-action { background:var(--lime); color:var(--ink); border:0; border-radius:32px; padding:13px 25px; font:700 15px var(--type); cursor:pointer; }
+.recap-modal h2.recap-big { margin:0; }
 .recap-flow {
   height:100%; position:relative; overflow-y:auto; overscroll-behavior:contain;
   scroll-snap-type:y proximity; scroll-behavior:smooth; scrollbar-width:none; outline:none;

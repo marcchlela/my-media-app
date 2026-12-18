@@ -53,5 +53,15 @@
     set driveInMode(mode) { write(`${prefix}${activeOwner}:drive-in-v2`, mode === 'simple' ? 'simple' : 'interactive'); },
   };
   root.MyFlixThemes = api;
+  // Start the sign font before the store stylesheet and navbar are parsed.
+  if (current.id === 'video-store' && root.document?.head) {
+    const preload = root.document.createElement('link');
+    preload.rel = 'preload';
+    preload.as = 'font';
+    preload.type = 'font/woff2';
+    preload.crossOrigin = 'anonymous';
+    preload.href = '/web/fonts/barlow-condensed-latin-800-normal.woff2';
+    root.document.head.append(preload);
+  }
   apply(current.id);
 })(typeof window === 'undefined' ? globalThis : window);

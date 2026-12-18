@@ -91,11 +91,15 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
     await viewer.bringToFront();
     const pick = shelf('Movies').locator('.store-media-card').first();
     await pick.evaluate(node => node.scrollIntoView({block:'center'}));
+    const measure = () => pick.evaluate(node => ['.store-case','.store-card-information','.title'].map(
+      selector => node.querySelector(selector).getBoundingClientRect().top));
+    const [coverTop, infoTop, titleTop] = await measure();
     await pick.hover();
-    await viewer.waitForFunction(() => {
-      const node = document.querySelector('.store-media-card:hover');
-      return node && new DOMMatrix(getComputedStyle(node).transform).m42 === -4;
-    });
+    await viewer.waitForFunction(top => {
+      const node = document.querySelector('.store-media-card:hover .store-case');
+      return node && Math.abs(node.getBoundingClientRect().top - top + 4) < .01;
+    }, coverTop);
+    assert.deepEqual((await measure()).slice(1), [infoTop, titleTop], 'Case lift keeps the captions stationary');
     assert.deepEqual(await pick.evaluate(node => {
       const style = getComputedStyle(node);
       return [style.backgroundColor,style.backgroundImage,style.boxShadow,getComputedStyle(node.querySelector('.store-case')).transform];

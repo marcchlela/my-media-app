@@ -1,10 +1,22 @@
 @font-face { font-family:'MyFlix Store Sign'; src:url('/web/fonts/barlow-condensed-latin-800-normal.woff2') format('woff2'); font-style:normal; font-weight:800; font-display:swap; }
+@font-face {
+  font-family:'Store Sign Narrow';
+  src:local('Impact'),local('Arial Narrow Bold'),local('Roboto Condensed Bold');
+  font-weight:800;
+  size-adjust:90%;
+}
+@font-face {
+  font-family:'Store Sign Fallback';
+  src:local('Arial Bold'),local('Arial-BoldMT'),local('Helvetica Neue Bold'),local('Roboto Bold'),local('Liberation Sans Bold');
+  font-weight:800;
+  size-adjust:72%;
+}
 
 body[data-app-theme='video-store'][data-theme] {
   --bg:#f2ecd9; --surface:#fbf7eb; --surface-2:#e8dfc9; --text:#162e50;
   --muted:#5b655f; --line:#c4bda8; --accent:#1b4b9c; --on-accent:#fffaf0;
   --error:#a72d33; --radius:3px; --store-blue:#153d85; --store-yellow:#f3c94e;
-  --font-display:'MyFlix Store Sign','MyFlix Plex',sans-serif;
+  --font-display:'MyFlix Store Sign','Store Sign Narrow','Store Sign Fallback',sans-serif;
   --store-case-ratio:896/1473;
 }
 body[data-app-theme='video-store'] .navbar { background:var(--store-blue); border-bottom:4px solid var(--store-yellow); height:88px; gap:26px; }
@@ -16,7 +28,7 @@ body[data-app-theme='video-store'] .search::placeholder { color:#586d83; }
 body[data-app-theme='video-store'] .sidebar { position:relative; background:#173b77; border-right:4px solid #cab88e; padding:26px 12px; gap:8px; }
 body[data-app-theme='video-store'] .sidebar::before { content:'THE DIRECTORY'; margin:0 9px 18px; color:#c8d6e6; font:9px var(--font-mono); letter-spacing:.17em; }
 body[data-app-theme='video-store'] .sidebar::after { content:'GOOD STORIES.\A ALWAYS IN STOCK.'; white-space:pre; margin:auto 9px 2px; padding-top:18px; color:#dcc47c; border-top:1px solid #526b95; font:9px/1.8 var(--font-mono); letter-spacing:.05em; }
-body[data-app-theme='video-store'] .nav-btn { font:800 21px var(--font-display); text-transform:uppercase; color:#f1ecdd; height:47px; letter-spacing:.02em; border-radius:2px; }
+body[data-app-theme='video-store'] .nav-btn { font:800 21px/1.15 var(--font-display); white-space:nowrap; text-transform:uppercase; color:#f1ecdd; height:47px; letter-spacing:.02em; border-radius:2px; }
 body[data-app-theme='video-store'] .nav-btn.active { background:var(--store-yellow); color:#193b78; box-shadow:3px 3px 0 #092654; }
 body[data-app-theme='video-store'] .nav-btn:hover:not(.active) { background:#294e87; color:#fff4cf; }
 body[data-app-theme='video-store'] .side-divider { height:1px; background:#45608a; margin:3px 9px; }
@@ -88,10 +100,11 @@ body[data-app-theme='video-store'] .store-media-card:is(:hover,:focus-visible) {
   background:transparent; box-shadow:none; transform:none;
 }
 @media (prefers-reduced-motion:no-preference) {
-  body[data-app-theme='video-store'] .store-media-card:focus-visible { transform:translateY(-4px); }
+  :is(.store-media-card,.club-tile,.club-stack) .store-case { transition:translate 180ms ease; }
+  :is(.store-media-card,.club-tile,.club-stack):focus-visible .store-case { translate:0 -4px; }
 }
 @media (prefers-reduced-motion:no-preference) and (hover:hover) and (pointer:fine) {
-  body[data-app-theme='video-store'] .store-media-card:hover { transform:translateY(-4px); }
+  :is(.store-media-card,.club-tile,.club-stack):hover .store-case { translate:0 -4px; }
 }
 .store-card-information { display:flex; flex-direction:column; gap:5px; margin-top:36px; padding:0 2px; color:#173251; }
 .store-catalog-number { font:8px var(--font-mono); letter-spacing:.09em; color:#596352; }
@@ -372,6 +385,5 @@ body[data-app-theme='video-store'] .suggestion-selection .suggestion-note { back
 }
 @media (prefers-reduced-motion:reduce) {
   .store-case,.store-window-pick { transition:none; }
-  .store-media-card:hover .store-case,.store-media-card:focus-visible .store-case { transform:none; }
   .store-window-pick:hover,.store-window-pick:focus-visible { transform:none; }
 }
