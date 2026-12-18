@@ -71,7 +71,7 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
       await admin.waitForSelector(`[data-action="staff-pick"][data-id="${id}"][aria-pressed="true"]`);
     }
     await admin.locator('[data-tab="staff"]').click();
-    await admin.locator('[data-action="staff-order"][data-id="media_7"][data-direction="-1"]').click();
+    await admin.locator('.staff-pick-section .order-grip').nth(1).press('ArrowUp');
     await admin.waitForFunction(() => document.querySelector('.staff-pick-section .catalog-copy strong')?.textContent.startsWith('1. A Place Between'));
     assert.deepEqual(picks.movies, ['media_7', 'media_0', 'media_2']);
     await admin.screenshot({ path: path.join(output, 'store-staff-picks-admin-1440.png') });
@@ -88,11 +88,35 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
     assert.deepEqual(movieKeys, ['movie:media_7', 'movie:media_0', 'movie:media_2']);
     assert.equal(await shelf('TV Shows').locator('.store-box-set').count(), 2);
     await viewer.screenshot({ path: path.join(output, 'store-curated-lobby-1440.png') });
+    await viewer.bringToFront();
+    const pick = shelf('Movies').locator('.store-media-card').first();
+    await pick.evaluate(node => node.scrollIntoView({block:'center'}));
+    await pick.hover();
+    await viewer.waitForFunction(() => {
+      const node = document.querySelector('.store-media-card:hover');
+      return node && new DOMMatrix(getComputedStyle(node).transform).m42 === -4;
+    });
+    assert.deepEqual(await pick.evaluate(node => {
+      const style = getComputedStyle(node);
+      return [style.backgroundColor,style.backgroundImage,style.boxShadow,getComputedStyle(node.querySelector('.store-case')).transform];
+    }), ['rgba(0, 0, 0, 0)','none','none','none']);
+    await viewer.screenshot({ path:path.join(output,'store-case-lift.png') });
+    await viewer.mouse.move(0,0);
+    await viewer.evaluate(() => {
+      const start = document.startViewTransition.bind(document);
+      document.startViewTransition = update => {
+        const transition = start(update);
+        window.lastPageTransition = transition.ready.then(() => document.getAnimations()
+          .some(animation => animation.effect.pseudoElement === '::view-transition-new(root)'), () => false);
+        return transition;
+      };
+    });
     await viewer.setViewportSize({ width: 390, height: 850 });
     await viewer.screenshot({ path: path.join(output, 'store-curated-lobby-390.png') });
     await viewer.setViewportSize({ width: 1440, height: 1000 });
 
     await viewer.locator('.nav-btn[data-view="movies"]').click();
+    assert.equal(await viewer.evaluate(() => window.lastPageTransition),true,'Catalog transition is animated');
     await viewer.locator('#watchStatusFilter').selectOption('watched');
     await viewer.waitForFunction(() => document.querySelectorAll('.store-media-card').length === 1);
     assert.equal(await viewer.locator('.store-media-card').getAttribute('data-media-key'), 'movie:media_0');

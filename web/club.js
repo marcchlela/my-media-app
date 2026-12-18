@@ -1,6 +1,7 @@
 const Club = (() => {
   let preferences = {};
   let shelves = [];
+  let discovery = {};
   let writes = Promise.resolve();
   const el = (tag, cls, text) => {
     const node = document.createElement(tag);
@@ -16,6 +17,7 @@ const Club = (() => {
     else if (currentUser && saved && MyFlixThemes.current.id !== 'electric-lounge') save({ theme: MyFlixThemes.current.id });
   }
   function save(patch) {
+    const before = {...preferences};
     Object.assign(preferences, patch);
     if (!currentUser) {
       localStorage.setItem('myflix:guest-spoilers', preferences.spoilers ? '1' : '0');
@@ -25,6 +27,7 @@ const Club = (() => {
     writes = writes.then(() => apiRequest('/api/account/preferences', { method: 'PATCH', body: { patch, ownerId } }))
       .catch(() => {
         if (ownerId !== currentUser?.id) return;
+        for (const key of Object.keys(patch)) if (preferences[key] === patch[key]) preferences[key] = before[key];
         const notice = el('div', 'club-notice', 'Preference not synced. Check your connection and try again.');
         notice.setAttribute('role', 'alert');
         document.body.append(notice);
@@ -33,8 +36,12 @@ const Club = (() => {
     return writes;
   }
   async function loadCollections() {
-    try { shelves = (await apiRequest('/api/collections'))?.collections || []; }
-    catch { shelves = []; }
+    const [groups, signals] = await Promise.all([
+      apiRequest('/api/collections').catch(()=>null),
+      apiRequest('/api/discovery').catch(()=>null),
+    ]);
+    shelves = groups?.collections || [];
+    discovery = signals || {};
   }
   function catalog() {
     const entries = [
@@ -48,6 +55,9 @@ const Club = (() => {
       entry.genres = getGenresFromItem(source);
       entry.favorite = entry.group ? isShowFavorite(entry.group) : isMovieFavorite(entry.raw);
       entry.watched = entry.group ? entry.group.episodes.some((item) => getWatchPercent(item) > 0) : getWatchPercent(entry.raw) > 0;
+      const parts = entry.group?.episodes || [entry.raw];
+      entry.lastWatch = Math.max(...parts.map(item=>item.watchProgress?.updatedAt || 0));
+      entry.finished = parts.some(item=>getWatchPercent(item)>=100);
       if (entry.group) entry.backdrop = buildBackdropUrl(entry.group.episodes[0]?.showBackdropPath, 1280);
     }
     return entries;
@@ -88,17 +98,50 @@ const Club = (() => {
     if (footer) footer.before(shelf);
     else content.append(shelf);
   }
-  function rank(entries, score) {
-    return entries.map((entry) => ({ entry, value: score(entry) }))
-      .filter(({ value }) => value > 0)
-      .sort((a, b) => b.value - a.value || b.entry.added - a.entry.added)
-      .slice(0, 10).map(({ entry }) => tile(entry));
+  function rank(entries, sourceId) {
+    return Recommendations.select(entries,shelves,discovery,ratings,sourceId).map(({entry,reason})=>{
+      const card=tile(entry);
+      card.append(el('small','club-reason',reason));
+      return card;
+    });
   }
   function related(source) {
-    const genres = new Set(getGenresFromItem(source));
-    const companions = new Set(shelves.filter((group) => group.movies.includes(source.id)).flatMap((group) => group.movies));
-    rail('You might also like', rank(catalog().filter((entry) => entry.key !== source.id), (entry) =>
-      (companions.has(entry.key) ? 10 : 0) + entry.genres.filter((genre) => genres.has(genre)).length));
+    rail('You might also like', rank(catalog(),source.id));
+  }
+  function findCollection(id) {
+    return shelves.find(group => String(group.id) === String(id));
+  }
+  function renderCollection(group) {
+    statusText.textContent = '';
+    const films = new Map(catalog().filter(entry => entry.raw).map(entry => [entry.key, entry]));
+    const titles = group.movies.map(id => films.get(id)).filter(Boolean);
+    const hero = el('header', 'collection-hero');
+    const backdrop = el('img', 'collection-backdrop');
+    backdrop.alt = '';
+    const fallback = titles.find(entry => entry.backdrop)?.backdrop;
+    backdrop.hidden = !fallback;
+    if (fallback) backdrop.src = fallback;
+    backdrop.onerror = () => { backdrop.hidden = true; };
+    const logo = el('img', 'collection-logo');
+    logo.alt = ''; logo.hidden = true;
+    logo.onerror = () => { logo.hidden = true; };
+    hero.append(backdrop, logo, el('small', '', 'Collection / ' + titles.length + (titles.length === 1 ? ' movie' : ' movies')),
+      el('h1', '', group.name));
+    content.replaceChildren(renderDetailHeader(group.name, closeDetails).actions, hero);
+    if (group.hasArt) {
+      apiRequest('/api/collections/' + group.id + '/art').then(art => {
+        if (!hero.isConnected) return;
+        if (art.banner) { backdrop.src = art.banner; backdrop.hidden = false; }
+        if (art.logo) { logo.src = art.logo; logo.hidden = false; }
+      }).catch(() => {}); // The library backdrop stays visible if custom artwork is unavailable.
+    }
+    if (!titles.length) content.append(el('p', '', 'No movies are available in this collection right now.'));
+    else if (MyFlixThemes.current.id === 'video-store') VideoStore.renderCollection(content, titles.map(entry => entry.raw), []);
+    else {
+      const grid = el('div', 'club-grid');
+      for (const entry of titles) grid.append(tile(entry));
+      content.append(grid);
+    }
   }
   function home() {
     const personal = currentUser && preferences.personalized !== false;
@@ -110,8 +153,13 @@ const Club = (() => {
       const titles = group.movies.map((id) => films.get(id)).filter(Boolean);
       if (!titles.length) continue;
       const card = el('button', 'club-stack');
+      card.dataset.mediaKey = 'collection:' + group.id;
       const art = el('span', 'club-covers');
       for (const entry of titles.slice(0, 3)) {
+        if (MyFlixThemes.current.id === 'video-store') {
+          art.append(VideoStore.cover(entry));
+          continue;
+        }
         const img = el('img', '');
         img.alt = ''; img.loading = 'lazy';
         if (entry.poster) img.src = entry.poster;
@@ -119,25 +167,162 @@ const Club = (() => {
       }
       card.append(art, el('strong', '', group.name), el('small', '', titles.length + (titles.length === 1 ? ' movie' : ' movies')));
       card.onclick = () => {
-        const { pane, grid } = dialog(group.name);
-        for (const entry of titles) grid.append(tile(entry, () => { pane.close(); entry.open(); }));
+        if (MyFlixThemes.current.id === 'video-store') VideoStore.rememberPosition(card);
+        openCollection(group);
       };
       cards.push(card);
     }
     rail('Collections', cards);
     if (!personal) return;
-    const tastes = new Map();
-    for (const item of entries) {
-      if (!item.favorite && !item.watched) continue;
-      for (const genre of item.genres) tastes.set(genre, (tastes.get(genre) || 0) + (item.favorite ? 3 : 1));
+    rail('Picked for you', rank(entries));
+  }
+  const labels = { continue:'Continue Watching',movies:'Movies',shows:'TV Shows',collections:'Collections',personal:'Picked for you' };
+  function orderPanel(page) {
+    const section=el('section','club-requests club-order');
+    const list=el('ol','');
+    const reset=el('button','ghost-btn','Reset order');
+    const status=el('small','');
+    status.setAttribute('role','status');
+    function draw() {
+      const order=preferences.homeOrder || Object.keys(labels);
+      list.replaceChildren();
+      order.forEach((key,i)=>{
+        const line=el('li','');
+        line.append(el('span','',labels[key]));
+        list.append(line);
+      });
+      Reorder.bind(list,'li',(_,i)=>labels[order[i]],(from,to)=>{
+        const next=order.slice();
+        next.splice(to,0,...next.splice(from,1));
+        return commit(next);
+      });
     }
-    rail('Picked for you', rank(entries.filter((item) => !item.watched && !item.favorite),
-      (item) => item.genres.reduce((total, genre) => total + (tastes.get(genre) || 0), 0)));
+    async function commit(order) {
+      section.inert=true;
+      status.textContent='Saving...';
+      await save({homeOrder:order});
+      status.textContent=preferences.homeOrder===order?'Saved':'Order not saved';
+      section.inert=false;
+      draw();
+    }
+    reset.onclick=()=>commit(Object.keys(labels));
+    draw();
+    section.append(el('h3','','Lobby order'),el('p','','Drag the handles to arrange your shelves. You can also use the arrow keys.'),list,reset,status);
+    page.append(section);
+  }
+  function arrangeHome() {
+    if (!currentUser) return;
+    if (preferences.homeOrder) {
+      for (const parent of [content,...content.querySelectorAll('.theme-library-items')]) {
+        const sections=[...parent.children].filter(node=>node.dataset.homeSection);
+        if (!sections.length) continue;
+        const marker=sections.at(-1).nextSibling;
+        const order=preferences.homeOrder;
+        sections.sort((a,b)=>order.indexOf(a.dataset.homeSection)-order.indexOf(b.dataset.homeSection));
+        for (const section of sections) parent.insertBefore(section,marker);
+      }
+    }
+    Recap.mount(content,currentUser);
+  }
+  async function thumbnail(file) {
+    if (!file || !['image/png','image/jpeg','image/webp'].includes(file.type) || file.size>8*1024*1024) {
+      throw new Error('Use a JPEG, PNG or WebP up to 8 MB.');
+    }
+    const image=await createImageBitmap(file);
+    try {
+      const canvas=document.createElement('canvas');
+      canvas.width=canvas.height=192;
+      const size=Math.min(image.width,image.height);
+      canvas.getContext('2d').drawImage(image,(image.width-size)/2,(image.height-size)/2,size,size,0,0,192,192);
+      for (const quality of [0.88,0.7,0.5]) {
+        const data=canvas.toDataURL('image/jpeg',quality);
+        if (data.length<=48000) return data;
+      }
+      throw new Error('Could not resize that photo.');
+    } finally { image.close(); }
+  }
+  function profilePicture() {
+    const button=el('button','club-portrait');
+    button.setAttribute('aria-label','Change profile picture');
+    const icon=el('span','',getUserDisplayName().split(/\s+/).slice(0,2).map(word=>word[0]).join('').toUpperCase());
+    const photo=el('img','');
+    photo.alt='';
+    photo.onerror=()=>{photo.hidden=true;};
+    const src=value=>value.startsWith('/')?'https://image.tmdb.org/t/p/w185'+value:value;
+    function draw() {
+      photo.hidden=!preferences.avatar;
+      if (preferences.avatar) photo.src=src(preferences.avatar);
+    }
+    button.append(icon,photo,el('small','','Edit'));
+    draw();
+    button.onclick=async()=>{
+      const {pane,grid}=dialog('Profile picture');
+      const tools=el('div','club-tools');
+      const upload=el('button','solid-btn','Upload photo');
+      const file=el('input','');
+      file.type='file'; file.accept='image/jpeg,image/png,image/webp'; file.hidden=true;
+      const search=el('input','club-search');
+      search.type='search'; search.placeholder='Character, actor or title'; search.setAttribute('aria-label',search.placeholder);
+      const note=el('p','','Loading TMDB cast portraits...');
+      note.setAttribute('role','status');
+      tools.append(upload,file);
+      if (preferences.avatar) {
+        const remove=el('button','ghost-btn','Remove picture');
+        remove.onclick=()=>choose(null);
+        tools.append(remove);
+      }
+      tools.append(search);
+      grid.before(tools,note);
+      const owner=currentUser.id;
+      async function choose(value) {
+        if (owner!==currentUser?.id || !pane.open) return;
+        grid.inert=tools.inert=true;
+        note.textContent='Saving...';
+        await save({avatar:value});
+        grid.inert=tools.inert=false;
+        if (preferences.avatar===value) { draw(); pane.close(); }
+        else note.textContent='Unable to save. Please try again.';
+      }
+      upload.onclick=()=>file.click();
+      file.onchange=async()=>{
+        try { await choose(await thumbnail(file.files[0])); }
+        catch(error) { note.textContent=error.message; }
+      };
+      try {
+        const {portraits=[]}=await apiRequest('/api/account/portraits');
+        search.oninput=()=>{
+          const matches=portraits.filter(p=>normalize([p.character,p.name,p.title].join(' ')).includes(normalize(search.value)));
+          grid.replaceChildren();
+          note.textContent=!portraits.length?'No cast portraits yet. You can still upload a photo.':
+            !matches.length?'No matching portraits.':'TMDB cast portraits / '+matches.length+' matches';
+          let count=0;
+          const more=el('button','ghost-btn','Show more');
+          const append=()=>{
+            more.remove();
+            for (const person of matches.slice(count,count+48)) {
+              const pick=el('button','club-tile club-character');
+              const img=el('img','');
+              img.loading='lazy'; img.alt=''; img.src=src(person.photo);
+              img.onerror=()=>pick.remove();
+              pick.append(img,el('strong','',person.character||person.name),el('small','',[person.name,person.title].join(' / ')));
+              pick.onclick=()=>choose(person.photo);
+              grid.append(pick);
+              count++;
+            }
+            if (count<matches.length) grid.append(more);
+          };
+          more.onclick=append;
+          append();
+        };
+        search.oninput();
+      } catch { note.textContent='Could not load cast portraits. You can still upload a photo.'; }
+    };
+    return button;
   }
   function account(page, card) {
     const entries = catalog();
     const banner = el('div', 'club-banner');
-    const image = el('img', '');
+    const image = el('img', 'club-profile-art');
     image.alt = '';
     image.onerror = () => { image.hidden = true; };
     const change = el('button', 'club-change');
@@ -167,8 +352,12 @@ const Club = (() => {
       };
       search.oninput(); search.focus();
     };
-    banner.append(image, change);
-    if (entries.length) page.append(banner);
+    banner.append(profilePicture(), change);
+    if (!entries.length) change.hidden=true;
+    card.classList.add('club-profile');
+    const band = card.querySelector('.store-membership-band');
+    if (band) band.after(image, banner);
+    else card.prepend(image, banner);
     update();
     const requests = el('details', 'club-requests');
     const summary = el('summary', '', 'My suggestions');
@@ -325,5 +514,6 @@ const Club = (() => {
     }
     panel.ontoggle=()=>{if(panel.open) refresh();};
   }
-  return { useAccount, save, loadCollections, home, related, account, rating, rememberSearch, spoilers: () => !!preferences.spoilers, personalized: () => preferences.personalized !== false };
+  return { useAccount, save, loadCollections, findCollection, renderCollection, home, related, account, rating, rememberSearch, orderPanel, arrangeHome,
+    spoilers: () => !!preferences.spoilers, personalized: () => preferences.personalized !== false };
 })();

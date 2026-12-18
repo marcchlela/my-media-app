@@ -192,7 +192,21 @@ async function renderLibrary() {
   staffTab.dataset.tab = 'staff'; staffTab.textContent = 'Staff Picks';
   staffTab.classList.toggle('active', libraryTab === 'staff');
   content.querySelector('.tab-strip').append(staffTab);
-  if (libraryTab === 'staff') content.querySelector('#libraryRows').innerHTML = staffPickRows();
+  if (libraryTab === 'staff') {
+    content.querySelector('#libraryRows').innerHTML = staffPickRows();
+    for (const list of content.querySelectorAll('.staff-pick-section')) {
+      Reorder.bind(list,'.catalog-row',row=>row.querySelector('strong').textContent,
+        async (from,to,row)=>{
+          const control=row.querySelector('[data-action="staff-pick"]');
+          const key=control.dataset.type;
+          const keyboard=row.contains(document.activeElement);
+          try {
+            await saveStaffPickAction(control,to);
+            if (keyboard) content.querySelectorAll('.staff-pick-section')[key==='movies'?0:1]?.querySelectorAll('.order-grip')[to]?.focus({preventScroll:true});
+          } catch(error) { showToast(error.message,true); }
+        });
+    }
+  }
   content.querySelectorAll('[data-action="match"]').forEach((target) => {
     const key = target.dataset.type === 'movie' ? 'movies' : 'shows';
     const selected = (libraryCache.staffPicks?.[key] || []).includes(target.dataset.id);
@@ -225,21 +239,20 @@ function staffPickRows() {
     return `<section class="panel staff-pick-section"><div class="panel-title"><h3>${key === 'movies' ? 'Movies' : 'TV Shows'}</h3><span>${picks.length} / 12 SELECTED</span></div>${picks.length ? picks.map((id, index) => {
       const item = libraryCache[key].find((entry) => entry.id === id);
       if (!item) return '';
-      return `<div class="catalog-row" data-search="${escapeHtml(item.title.toLowerCase())}"><div class="catalog-copy"><strong>${index + 1}. ${escapeHtml(item.title)}</strong><small>${item.hidden ? 'Hidden from viewers' : 'Lobby staff selection'}</small></div><div class="catalog-actions"><button class="admin-button" data-action="staff-order" data-type="${key}" data-id="${escapeHtml(id)}" data-direction="-1" ${index === 0 ? 'disabled' : ''} aria-label="Move ${escapeHtml(item.title)} up">Up</button><button class="admin-button" data-action="staff-order" data-type="${key}" data-id="${escapeHtml(id)}" data-direction="1" ${index === picks.length - 1 ? 'disabled' : ''} aria-label="Move ${escapeHtml(item.title)} down">Down</button><button class="admin-button danger" data-action="staff-pick" data-type="${key}" data-id="${escapeHtml(id)}">Remove pick</button></div></div>`;
+      return `<div class="catalog-row" data-search="${escapeHtml(item.title.toLowerCase())}"><div class="catalog-copy"><strong>${index + 1}. ${escapeHtml(item.title)}</strong><small>${item.hidden ? 'Hidden from viewers' : 'Lobby staff selection'}</small></div><div class="catalog-actions"><button class="admin-button danger" data-action="staff-pick" data-type="${key}" data-id="${escapeHtml(id)}">Remove pick</button></div></div>`;
     }).join('') : empty('No staff picks yet. Add titles from the catalog tabs. Shared Lobby shelves stay empty until you choose some.')}</section>`;
   }).join('')}`;
 }
 
-async function saveStaffPickAction(button) {
+async function saveStaffPickAction(button, destination) {
   if (staffPickSaving) return;
   const type = button.dataset.type;
   if (!['movies', 'shows'].includes(type)) return;
   const picks = { movies: [...(libraryCache.staffPicks?.movies || [])], shows: [...(libraryCache.staffPicks?.shows || [])] };
   const values = picks[type], index = values.indexOf(button.dataset.id);
-  if (button.dataset.action === 'staff-order') {
-    const next = index + Number(button.dataset.direction);
-    if (index < 0 || next < 0 || next >= values.length) return;
-    [values[index], values[next]] = [values[next], values[index]];
+  if (Number.isInteger(destination)) {
+    if (index < 0 || destination < 0 || destination >= values.length) return;
+    values.splice(destination,0,...values.splice(index,1));
   } else if (index >= 0) values.splice(index, 1);
   else {
     if (values.length >= 12) throw new Error('This shelf already has 12 picks. Remove one before adding another.');
@@ -248,7 +261,7 @@ async function saveStaffPickAction(button) {
   const query = document.getElementById('librarySearch')?.value || '';
   const openTrees = [...content.querySelectorAll('details')].map((node) => node.open);
   const scroll = window.scrollY;
-  const buttons = [...content.querySelectorAll('[data-action="staff-pick"],[data-action="staff-order"]')].filter((node) => !node.disabled);
+  const buttons = [...content.querySelectorAll('[data-action="staff-pick"],.order-grip')].filter((node) => !node.disabled);
   buttons.forEach((node) => { node.disabled = true; }); staffPickSaving = true;
   try {
     await api('/api/admin/library/staff-picks', { method: 'PUT', body: picks });
@@ -293,11 +306,76 @@ async function renderCollections() {
   };
 }
 
+async function resizeCollectionImage(file, logo) {
+  if (!['image/png','image/jpeg','image/webp'].includes(file.type) || file.size > 12 * 1024 * 1024)
+    throw new Error('Choose a PNG, JPEG or WebP up to 12 MB.');
+  const image = await createImageBitmap(file);
+  try {
+    const canvas = document.createElement('canvas');
+    let scale = Math.min(1, (logo ? 560 : 1600) / image.width, (logo ? 240 : 900) / image.height);
+    for (let attempt = 0; attempt < 4; attempt++, scale *= .75) {
+      canvas.width = Math.max(1, Math.round(image.width * scale));
+      canvas.height = Math.max(1, Math.round(image.height * scale));
+      canvas.getContext('2d').drawImage(image,0,0,canvas.width,canvas.height);
+      const data = canvas.toDataURL(logo ? 'image/png' : 'image/jpeg', .86);
+      if (data.length <= 750000) return data;
+    }
+    throw new Error('Try a smaller image.');
+  } finally { image.close(); }
+}
+
+function collectionArtwork(panel, group, save) {
+  const images = { banner:null, logo:null };
+  let changed = false;
+  function draw() {
+    for (const key of Object.keys(images)) {
+      const box = panel.querySelector('[data-art="'+key+'"]');
+      const img = box.querySelector('img');
+      const input = box.querySelector('input');
+      const remove = box.querySelector('button');
+      img.hidden = remove.hidden = !images[key];
+      if (images[key]) img.src = images[key];
+      else img.removeAttribute('src');
+      remove.onclick = () => {
+        images[key] = null;
+        changed = true;
+        draw();
+      };
+      input.onchange = async () => {
+        const file = input.files[0];
+        if (!file) return;
+        panel.disabled = save.disabled = true;
+        try {
+          images[key] = await resizeCollectionImage(file,key === 'logo');
+          changed = true;
+          draw();
+        } catch (error) { showToast(error.message, true); }
+        finally { input.value = ''; panel.disabled = save.disabled = false; }
+      };
+    }
+  }
+  if (group.hasArt) {
+    panel.disabled = save.disabled = true;
+    api('/api/collections/' + group.id + '/art').then(({banner,logo}) => {
+      images.banner = banner; images.logo = logo;
+      draw();
+      panel.disabled = false;
+    }).catch(() => showToast('Artwork unavailable. Saving will keep your existing images.',true))
+      .finally(() => { save.disabled = false; });
+  } else draw();
+  return () => changed ? images : undefined;
+}
+
 function editCollection(movies, group = { name: '', movies: [] }) {
-  const dialog = modal(group.id ? 'Edit collection' : 'New collection', 'Select films, then use the arrows to change their order.');
+  const dialog = modal(group.id ? 'Edit collection' : 'New collection', 'Select films, then drag the handles to change their viewing order.');
   const selected = [...group.movies];
   const catalog = new Map(movies.map((movie) => [movie.id, movie]));
   dialog.body.innerHTML = `<label>Collection name<input class="admin-input" id="collectionName" maxlength="70" placeholder="Marvel"></label>
+    <fieldset class="collection-art"><legend>Collection artwork (optional)</legend>
+      ${['banner','logo'].map(key => `<div data-art="${key}">
+        <label>${key === 'banner' ? 'Wide banner' : 'Logo'}<input type="file" accept="image/png,image/jpeg,image/webp"></label>
+        <img hidden alt="${key} preview"><button type="button" hidden class="admin-button danger">Remove</button></div>`).join('')}
+    </fieldset>
     <div class="collection-columns"><div><h3>Library</h3><input class="admin-input" type="search" aria-label="Search films" placeholder="Search films">
     <div class="collection-options"></div></div><div><h3 id="selectedCount"></h3><div class="collection-order"></div></div></div>`;
   const name = dialog.body.querySelector('#collectionName');
@@ -312,9 +390,11 @@ function editCollection(movies, group = { name: '', movies: [] }) {
       <span>${escapeHtml(movie.title)} ${escapeHtml((movie.release_date || '').slice(0,4))}${movie.hidden || !movie.available ? ' (not visible)' : ''}</span></label>`).join('') || empty('No matches');
     dialog.body.querySelector('#selectedCount').textContent = 'Viewing order (' + selected.length + ')';
     order.innerHTML = selected.map((id, i) => `<div><span>${i+1}. ${escapeHtml(catalog.get(id)?.title)}</span>
-      <button class="admin-button" aria-label="Move up" data-step="-1" data-index="${i}" ${i===0?'disabled':''}>&uarr;</button>
-      <button class="admin-button" aria-label="Move down" data-step="1" data-index="${i}" ${i===selected.length-1?'disabled':''}>&darr;</button>
-      <button class="admin-button danger" aria-label="Remove" data-step="0" data-index="${i}">&times;</button></div>`).join('') || empty('Select films to add them.');
+      <button class="admin-button danger" aria-label="Remove" data-index="${i}">&times;</button></div>`).join('') || empty('Select films to add them.');
+    Reorder.bind(order,':scope > div:has([data-index])',(_,i)=>catalog.get(selected[i])?.title,(from,to)=>{
+      selected.splice(to,0,...selected.splice(from,1));
+      render();
+    });
   }
   options.onchange = ({ target }) => {
     if (target.checked) selected.push(target.value);
@@ -322,22 +402,22 @@ function editCollection(movies, group = { name: '', movies: [] }) {
     render();
   };
   order.onclick = ({ target }) => {
-    if (!target.matches('button')) return;
-    const index = Number(target.dataset.index), step = Number(target.dataset.step);
-    const [id] = selected.splice(index, 1);
-    if (step) selected.splice(index + step, 0, id);
+    if (!target.matches('button[data-index]')) return;
+    const index = Number(target.dataset.index);
+    selected.splice(index, 1);
     render();
-    order.querySelector(`[data-index="${index+step}"][data-step="${step}"]`)?.focus();
+    order.querySelector(`[data-index="${Math.min(index,selected.length-1)}"]`)?.focus();
   };
   search.oninput = render;
   render();
   const save = document.createElement('button');
   save.className = 'admin-button primary';
   save.textContent = 'Save collection';
+  const getArt = collectionArtwork(dialog.body.querySelector('.collection-art'), group, save);
   save.onclick = async () => {
     save.disabled = true;
     try {
-      await api('/api/admin/collections', { method: 'PUT', body: { id: group.id, name: name.value, movies: selected } });
+      await api('/api/admin/collections', { method: 'PUT', body: { id: group.id, name: name.value, movies: selected, art:getArt() } });
       dialog.close();
       showToast('Collection saved.');
       await loadView(false);
@@ -500,7 +580,7 @@ function openMetadataMatcher(targetType, targetId, title) {
 async function handleAction(button) {
   const action = button.dataset.action;
   try {
-    if (action === 'staff-pick' || action === 'staff-order') {
+    if (action === 'staff-pick') {
       await saveStaffPickAction(button);
     } else if (action === 'scan') {
       await api('/api/admin/library/scan', { method: 'POST', body: { analyzeIntros: true } });

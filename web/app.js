@@ -53,6 +53,7 @@ let detailState = null;
 let routeError = null;
 let renderedPageKey = null;
 let pageRevealAnimation = null;
+let pendingPage = null;
 let selectedGenreFilter = 'all';
 let selectedSort = 'default';
 let selectedWatchFilter = 'all';
@@ -1013,6 +1014,12 @@ async function applyBrowserLocation() {
     mobileGenreFilter.value = selectedGenreFilter; mobileSortFilter.value = selectedSort; watchStatusFilter.value = selectedWatchFilter;
   }
   if (route.type) {
+    if (route.type==='collection') {
+      const group=Club.findCollection(route.id);
+      if (group) return openCollection(group,false);
+      routeError='collection';
+      return renderCurrentView();
+    }
     const record = route.type === 'movie' ? getMovieItems().find((item) => item.id === route.id)
       : getShowGroups().find((group) => group.id === route.id);
     if (record) {
@@ -1022,7 +1029,7 @@ async function applyBrowserLocation() {
     }
     routeError = route.type;
   }
-  renderCurrentView();
+  return renderCurrentView();
 }
 
 function navigateLibrary(view) {
@@ -1038,9 +1045,7 @@ function navigateLibrary(view) {
     mobileGenreFilter.value = 'all'; mobileSortFilter.value = 'default';
   }
   setLibraryLocation(view, '', true);
-  renderCurrentView();
-  document.querySelector('.main').scrollTop = 0;
-  window.scrollTo(0, 0);
+  renderCurrentView({ toTop:true });
 }
 
 function submitLibrarySearch() {
@@ -1060,11 +1065,7 @@ function submitLibrarySearch() {
   selectedGenreFilter = 'all'; selectedSort = 'default'; selectedWatchFilter = 'all';
   watchStatusFilter.value = 'all';
   mobileGenreFilter.value = 'all'; mobileSortFilter.value = 'default';
-  renderCurrentView();
-  document.querySelector('.main').scrollTop = 0;
-  window.scrollTo(0, 0);
-  const heading = content.querySelector('h1');
-  if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
+  renderCurrentView({ toTop:true, focusHeading:true });
 }
 
 function showLibrarySuggestions() {
@@ -1440,6 +1441,9 @@ function addPlaybackActions(row, item, updatedAt) {
 
 function createShelf(titleText, body, options = {}) {
   const shelf = document.createElement('section');
+  const sectionId = {'Continue Watching':'continue','Movies':'movies','TV Shows':'shows',
+    'Collections':'collections','Picked for you':'personal'}[titleText];
+  if (sectionId) shelf.dataset.homeSection = sectionId;
   shelf.className = `home-shelf${options.featured ? ' featured-shelf' : ''}`;
   const header = document.createElement('div');
   header.className = 'home-shelf-header';
@@ -1468,7 +1472,10 @@ function createShelf(titleText, body, options = {}) {
         ? '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m15 18-6-6 6-6"/></svg>'
         : '<svg viewBox="0 0 24 24" aria-hidden="true"><path d="m9 18 6-6-6-6"/></svg>';
       button.addEventListener('click', () => {
-        body.scrollBy({ left: direction * Math.max(320, body.clientWidth * 0.8), behavior: 'smooth' });
+        const [first, second] = body.children;
+        const stride = second ? second.offsetLeft - first.offsetLeft : 0;
+        const distance = stride > 0 ? stride * Math.max(1, Math.floor(body.clientWidth / stride)) : body.clientWidth * .8;
+        body.scrollBy({ left: direction * distance, behavior: prefersReducedMotion() ? 'instant' : 'smooth' });
       });
       railButtons.push(button);
       actions.appendChild(button);
@@ -1808,6 +1815,7 @@ function renderSettings() {
   subtitleRow.append(subtitleLabel, subtitleSelect);
   panel.appendChild(subtitleRow);
   page.append(heading, createAppearancePanel(), panel);
+  if (currentUser) Club.orderPanel(page);
   if (currentUser?.isAdmin) page.appendChild(createAdminScanPanel());
   content.appendChild(page);
 }
@@ -3885,6 +3893,7 @@ function renderShowDetailCard(group, meta) {
       seasonTabs.querySelectorAll('.season-tab').forEach((node) => node.classList.remove('active'));
       tab.classList.add('active');
       renderSeasonEpisodes(season);
+      revealPanel(episodeList);
     });
     seasonTabs.appendChild(tab);
   });
@@ -3900,6 +3909,13 @@ function renderShowDetailCard(group, meta) {
 
   content.appendChild(episodeList);
   Club.related(group);
+}
+
+function openCollection(collection, updateLocation=true) {
+  if (updateLocation) setDetailLocation('collection',collection);
+  routeError=null;
+  detailState={type:'collection',collection};
+  return renderCurrentView();
 }
 
 async function openMovieDetails(item, updateLocation = true) {
@@ -3957,18 +3973,59 @@ function updateSearchVisibility() {
   }
 }
 
-function renderCurrentView() {
+function revealPanel(panel) {
+  if (prefersReducedMotion()) return;
+  return panel.animate([{ opacity: .15, translate:'0 10px' }, { opacity: 1, translate:'0 0' }],
+    { duration: 240, easing: 'cubic-bezier(.2,.7,.25,1)' });
+}
+
+function renderCurrentView({toTop=false, focusHeading=false} = {}) {
   const pageKey = routeError ? `missing:${location.pathname}` : detailState
-    ? `${detailState.type}:${detailState.item?.id || detailState.group?.id}` : `${currentView}:${searchQuery}`;
+    ? `${detailState.type}:${detailState.item?.id || detailState.group?.id || detailState.collection?.id}` : `${currentView}:${searchQuery}`;
+  // Metadata can arrive while the browser captures the old page. Paint the
+  // latest state once, and never let a superseded navigation reset the scroll.
+  if (pendingPage?.key === pageKey) return pendingPage.done;
+  pendingPage = null;
+  const enteringDetail = !!detailState && renderedPageKey !== pageKey;
   const changed = renderedPageKey !== null && renderedPageKey !== pageKey;
+  const animate = changed && !prefersReducedMotion() && !cinemaTransitionActive && !currentPlayerItem;
+  if (animate && document.startViewTransition && !document.hidden) {
+    const pending = { key:pageKey };
+    pendingPage = pending;
+    const transition = document.startViewTransition(() => {
+      if (pendingPage !== pending) return;
+      pendingPage = null;
+      paintPage(pageKey, enteringDetail || toTop, focusHeading);
+    });
+    pending.done = transition.updateCallbackDone;
+    return pending.done;
+  }
+  paintPage(pageKey, enteringDetail || toTop, focusHeading);
+  if (animate) pageRevealAnimation = revealPanel(content);
+}
+
+function paintPage(pageKey, toTop, focusHeading) {
+  if (renderedPageKey !== pageKey || prefersReducedMotion()) pageRevealAnimation?.cancel();
   renderedPageKey = pageKey;
-  if (changed || prefersReducedMotion()) pageRevealAnimation?.cancel();
   renderCurrentViewContent();
-  const title = detailState?.item?.title || detailState?.group?.name
+  if (toTop) {
+    // The app scrolls .main on desktop and the document on smaller screens.
+    // A second pass wins over browser history restoration without resetting on metadata updates.
+    const reset = () => {
+      if (renderedPageKey !== pageKey) return;
+      const top={top:0,left:0,behavior:'instant'};
+      document.querySelector('.main').scrollTo(top);
+      window.scrollTo(top);
+    };
+    reset();
+    requestAnimationFrame(reset);
+  }
+  const title = detailState?.item?.title || detailState?.group?.name || detailState?.collection?.name
     || ({ home: 'Lobby', movies: 'Movies', shows: 'TV Shows', settings: 'Settings', account: 'Account', search: 'Search' })[currentView];
   document.title = `${routeError ? 'Title unavailable' : title} | MyFlix`;
-  if (changed && !prefersReducedMotion() && !cinemaTransitionActive && !currentPlayerItem) {
-    pageRevealAnimation = content.animate([{ opacity: .55 }, { opacity: 1 }], { duration: 170, easing: 'ease-out' });
+  if (focusHeading) {
+    const heading = content.querySelector('h1');
+    if (heading) { heading.tabIndex = -1; heading.focus({ preventScroll: true }); }
   }
 }
 
@@ -3992,11 +4049,15 @@ function renderCurrentViewContent() {
     const title = document.createElement('h1'); title.textContent = 'Title unavailable';
     const message = document.createElement('p'); message.textContent = 'This title is no longer available in your library.';
     const back = document.createElement('button'); back.className = 'ghost-btn';
-    back.textContent = routeError === 'show' ? 'Browse TV Shows' : 'Browse Movies';
-    back.addEventListener('click', () => navigateLibrary(routeError === 'show' ? 'shows' : 'movies'));
+    back.textContent = routeError === 'collection' ? 'Back to Lobby' : routeError === 'show' ? 'Browse TV Shows' : 'Browse Movies';
+    back.addEventListener('click', () => navigateLibrary(routeError === 'collection' ? 'home' : routeError === 'show' ? 'shows' : 'movies'));
     panel.append(title, message, back); content.append(panel); return;
   }
 
+  if (detailState?.type === 'collection') {
+    Club.renderCollection(detailState.collection);
+    return;
+  }
   if (detailState?.type === 'movie') {
     renderMovieDetailCard(detailState.item, detailState.meta);
     if (detailState.loading) {
@@ -4018,6 +4079,7 @@ function renderCurrentViewContent() {
   if (currentView === 'home') {
     renderHome();
     Club.home();
+    Club.arrangeHome();
     return;
   }
   if (currentView === 'movies') {
@@ -4990,7 +5052,7 @@ window.addEventListener('popstate', async () => {
   if (currentPlayerItem) closePlayer();
   const wasDetails = !!detailState;
   await applyBrowserLocation();
-  if (wasDetails && !detailState) VideoStore.restorePosition();
+  if (wasDetails && (!detailState || detailState.type==='collection')) VideoStore.restorePosition();
 });
 
 if (mobileGenreFilter) {

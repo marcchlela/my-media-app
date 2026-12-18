@@ -15,6 +15,13 @@ function savePreferences(userId, patch) {
       if (!['archive','electric-lounge','video-store','the-shelf','midnight','broadcast'].includes(value)) return null;
     } else if (key === 'spoilers' || key === 'personalized' || key === 'searchHistory') {
       if (typeof value !== 'boolean') return null;
+    } else if (key === 'homeOrder') {
+      const sections = ['continue','movies','shows','collections','personal'];
+      if (!Array.isArray(value) || value.length !== sections.length || !sections.every(id=>value.includes(id))) return null;
+    } else if (key === 'avatar') {
+      if (value !== null && (typeof value !== 'string' || value.length>48000 ||
+          !(/^data:image\/jpeg;base64,\/9j\/[a-zA-Z0-9+/]+=*$/.test(value) ||
+            (/^\/[a-zA-Z0-9_.-]+$/.test(value) && db.prepare('SELECT 1 FROM people WHERE photo=?').get(value))))) return null;
     } else if (key === 'banner') {
       if (value !== null && (typeof value !== 'string' || !db.prepare(`
         SELECT id FROM media_items WHERE id = ? AND hidden=0 AND media_type='movie'
@@ -30,14 +37,33 @@ function savePreferences(userId, patch) {
 
 function collections(admin = false) {
   const db = getDb();
-  const rows = db.prepare('SELECT id,name FROM movie_collections ORDER BY id').all();
-  const groups = new Map(rows.map(row => [row.id, { ...row, movies: [] }]));
+  const rows = db.prepare(`SELECT id,name,collection_id IS NOT NULL AS hasArt FROM movie_collections
+    LEFT JOIN collection_art ON collection_id=id ORDER BY id`).all();
+  const groups = new Map(rows.map(row => [row.id, { ...row, hasArt: !!row.hasArt, movies: [] }]));
   for (const link of db.prepare(`SELECT collection_id,media_id FROM collection_movies
     JOIN media_items m ON m.id=media_id WHERE ? OR (m.hidden=0 AND m.available=1)
     ORDER BY collection_id,ordinal`).all(Number(admin))) {
     groups.get(link.collection_id).movies.push(link.media_id);
   }
   return [...groups.values()].filter(row => admin || row.movies.length);
+}
+
+function collectionArt(id, admin) {
+  return getDb().prepare(`SELECT banner,logo FROM collection_art a WHERE a.collection_id=? AND
+    (? OR EXISTS (SELECT 1 FROM collection_movies c JOIN media_items m ON m.id=c.media_id
+      WHERE c.collection_id=a.collection_id AND m.hidden=0 AND m.available=1))`).get(id,Number(admin));
+}
+
+function validImage(data, type) {
+  if (data === null) return true;
+  const prefix = 'data:image/' + type + ';base64,';
+  if (typeof data !== 'string' || data.length > 750000 || !data.startsWith(prefix)) return false;
+  const encoded = data.slice(prefix.length);
+  const bytes = Buffer.from(encoded,'base64');
+  if (bytes.length < 24 || bytes.toString('base64') !== encoded) return false;
+  return type === 'jpeg'
+    ? bytes.subarray(0,3).toString('hex') === 'ffd8ff' && bytes.subarray(-2).toString('hex') === 'ffd9'
+    : bytes.subarray(0,8).toString('hex') === '89504e470d0a1a0a' && bytes.toString('ascii',12,16) === 'IHDR';
 }
 
 function saveCollection(input) {
@@ -49,6 +75,8 @@ function saveCollection(input) {
   const find = db.prepare("SELECT id FROM media_items WHERE id=? AND media_type='movie'");
   if (movies.some((id) => !find.get(id))) return false;
   if (input.id != null && !Number.isSafeInteger(input.id)) return false;
+  const { art } = input;
+  if (art !== undefined && (!art || !validImage(art.banner,'jpeg') || !validImage(art.logo,'png'))) return false;
   return atomic(db, () => {
     const result = input.id == null
       ? db.prepare('INSERT OR IGNORE INTO movie_collections(name) VALUES (?)').run(name)
@@ -58,6 +86,11 @@ function saveCollection(input) {
     db.prepare('DELETE FROM collection_movies WHERE collection_id=?').run(id);
     const insert = db.prepare('INSERT INTO collection_movies VALUES (?,?,?)');
     movies.forEach((movie, index) => insert.run(id,movie,index));
+    if (art) {
+      if (!art.banner && !art.logo) db.prepare('DELETE FROM collection_art WHERE collection_id=?').run(id);
+      else db.prepare('INSERT OR REPLACE INTO collection_art (collection_id,banner,logo) VALUES (?,?,?)')
+        .run(id,art.banner,art.logo);
+    }
     return true;
   });
 }
@@ -132,4 +165,4 @@ async function notifyImports(config, status, titles, send = fetch) {
   }
 }
 
-module.exports = { preferences, savePreferences, collections, saveCollection, libraryChecks, recordDeployment, notifyImports };
+module.exports = { preferences, savePreferences, collections, collectionArt, saveCollection, libraryChecks, recordDeployment, notifyImports };

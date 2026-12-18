@@ -106,6 +106,18 @@ input[type=checkbox] { accent-color:var(--accent); width:17px; height:17px; flex
 .admin-modal p { margin:6px 0 18px; }
 .modal-actions { margin-top:16px; }
 .collection-columns { margin-top:16px; }
+.collection-art { margin:16px 0; padding:12px; border:1px solid var(--line); border-radius:8px; min-width:0; font-size:13px; }
+.collection-art > div { display:flex; align-items:center; gap:10px; padding:4px 0; }
+.collection-art label { flex:1; min-width:0; }
+.collection-art input { display:block; width:100%; margin-top:4px; font-size:12px; }
+.collection-art input::file-selector-button { cursor:pointer; background:#ecf3fe; color:#173d72; border:0; padding:7px 10px; border-radius:5px; font-weight:600; }
+.collection-art img { width:82px; height:48px; object-fit:cover; border-radius:4px; background:#182a40; }
+.collection-art [data-art=logo] img { object-fit:contain; }
+.collection-art [hidden] { display:none; }
+@media(max-width:520px) {
+  .collection-art > div { flex-wrap:wrap; }
+  .collection-art label { flex-basis:100%; }
+}
 .collection-columns h3 { margin-bottom:12px; }
 .collection-options,.collection-order { max-height:36vh; overflow:auto; margin-top:8px; }
 .collection-options label,.collection-order > div { display:flex; align-items:center; padding:8px; gap:6px; border-bottom:1px solid var(--line); font-size:13px; overflow-wrap:anywhere; }

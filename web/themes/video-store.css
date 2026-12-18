@@ -83,8 +83,16 @@ body[data-app-theme='video-store'] .store-shop-section .home-rail-btn { backgrou
 .store-window-display > .store-shelf-board { bottom:6px; left:-8px; right:-8px; box-shadow:0 2px 0 #fff3cd40 inset,0 5px 4px #05152b66,0 15px 18px #05152b66; }
 .store-rack::-webkit-scrollbar { display:none; }
 body[data-app-theme='video-store'] .store-media-card { display:block; flex:0 0 var(--case-width); width:100%; min-width:0; padding:0; border:0; text-align:left; background:none; box-shadow:none; scroll-snap-align:start; border-radius:0; }
-body[data-app-theme='video-store'] .store-media-card:hover { transform:none; }
-.store-media-card:hover .store-case,.store-media-card:focus-visible .store-case { transform:perspective(850px) translateY(-8px) rotateY(-7deg); filter:drop-shadow(-5px 4px 0 #093e6c) drop-shadow(0 14px 8px #061b3544); }
+.store-rack { scroll-padding-inline:var(--store-rack-inset); }
+body[data-app-theme='video-store'] .store-media-card:is(:hover,:focus-visible) {
+  background:transparent; box-shadow:none; transform:none;
+}
+@media (prefers-reduced-motion:no-preference) {
+  body[data-app-theme='video-store'] .store-media-card:focus-visible { transform:translateY(-4px); }
+}
+@media (prefers-reduced-motion:no-preference) and (hover:hover) and (pointer:fine) {
+  body[data-app-theme='video-store'] .store-media-card:hover { transform:translateY(-4px); }
+}
 .store-card-information { display:flex; flex-direction:column; gap:5px; margin-top:36px; padding:0 2px; color:#173251; }
 .store-catalog-number { font:8px var(--font-mono); letter-spacing:.09em; color:#596352; }
 body[data-app-theme='video-store'] .store-media-card .title { margin:0; min-height:36px; font:600 12px/1.5 var(--font-body); color:#142e50; display:-webkit-box; -webkit-line-clamp:2; -webkit-box-orient:vertical; overflow:hidden; }

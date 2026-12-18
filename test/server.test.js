@@ -359,7 +359,7 @@ test('schema 9 upgrade preserves undated totals and resume; a failed save rolls 
     db.prepare('INSERT INTO media_watch_progress VALUES (?, ?, 99, 100, 100, 1, 12345)').run(viewer, id);
     migrateCatalogSchema(db);
     migrateCatalogSchema(db);
-    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 12);
     assert.equal(getViewingStats(viewer).moviesWatched, 1);
     assert.equal(getViewingStats(viewer).watchedSeconds, 20);
     assert.equal(db.prepare('SELECT position FROM media_watch_progress WHERE user_id = ?').get(viewer).position, 99);
@@ -702,6 +702,92 @@ test('genre and cast links follow corrected metadata without duplicating people'
   }
 });
 
+test('Wrapped counts only dated 2026 activity, groups a ten-minute intermission and isolates accounts', async () => {
+  const { getDb } = require('../media-store');
+  const { getUserBySessionToken } = require('../account-store');
+  const db=getDb();
+  const owner=getUserBySessionToken(normalSessionToken).id;
+  const url='/api/account/wrapped/2026';
+  assert.equal((await fetch(baseUrl+url)).status,401);
+  db.exec('SAVEPOINT wrapped_test');
+  try {
+    const start=Date.UTC(2026,4,8,10);
+    const add=(id,media,minutes,duration,show=null)=>{
+      const at=start+minutes*60000;
+      db.prepare(`INSERT INTO archived_plays(user_id,media_id,playback_id,media_type,title,show_id,
+        season_number,episode_number,episode_end_number,started_at,ended_at,watched_seconds,completed,genres_json,tmdb_id)
+        VALUES (?,?,?,?,?,?,1,11,12,?,?,?,1,'["Adventure"]',?)`).run(owner,media,id,show?'episode':'movie',
+          'Test',show,at,at+duration*60000,duration*60,show?44:media==='one'?11:22);
+    };
+    add('prev','other',-400*1440,300);
+    add('a','one',0,90);
+    add('b','two',100,120);
+    add('replay','one',255,90);
+    add('episode','ep',400,40,'series');
+    add('next','other',400*1440,300);
+    const credits={cast:[{id:88,name:'Taylor'}],crew:[{id:89,name:'Morgan',job:'Director'}]};
+    for (const id of [11,22]) require('../library-schema').storeCredits(db,'movie',id,credits);
+    const data=await (await clubRequest(url,normalSessionToken)).json();
+    assert.equal(data.movies,2);
+    assert.equal(data.episodes,2);
+    assert.equal(data.shows,1);
+    assert.equal(data.plays,4);
+    assert.equal(data.seconds,340*60);
+    assert.equal(data.binge.seconds,210*60);
+    assert.equal(data.binge.plays,2);
+    assert.equal(data.actors[0].count,2);
+    assert.equal(data.directors[0].count,2);
+    assert.equal(data.genres[0].seconds,340*60);
+    const other=await (await clubRequest(url,adminSessionToken)).json();
+    assert.equal(other.seconds,0);
+    assert.equal(other.first,null);
+  } finally {
+    db.exec('ROLLBACK TO wrapped_test; RELEASE wrapped_test');
+  }
+});
+
+test('avatars and shelf order are account-scoped and validated',async()=>{
+  const get=async token=>(await clubRequest('/api/account/me',token)).json();
+  const ownerId=(await get(normalSessionToken)).user.id;
+  const patch=fields=>clubRequest('/api/account/preferences',normalSessionToken,'PATCH',{ownerId,patch:fields});
+  const db=require('../media-store').getDb();
+  db.exec('SAVEPOINT profile_test');
+  try {
+    const homeOrder=['shows','movies','personal','collections','continue'];
+    assert.equal((await patch({homeOrder:[...homeOrder,'movies']})).status,400);
+    assert.equal((await patch({avatar:'https://untrusted.test/photo.jpg'})).status,400);
+    assert.equal((await patch({avatar:'data:image/svg+xml;base64,abcdef'})).status,400);
+    const movie=db.prepare("SELECT id FROM media_items WHERE media_type='movie' LIMIT 1").get();
+    db.prepare('UPDATE media_items SET tmdb_id=99,available=1,hidden=0 WHERE id=?').run(movie.id);
+    require('../library-schema').storeCredits(db,'movie',99,{cast:[{name:'Finn',id:3,character:'Pilot',profile_path:'/f.jpg'}],crew:[]});
+    const result=await (await clubRequest('/api/account/portraits',normalSessionToken)).json();
+    assert.equal(result.portraits[0].character,'Pilot');
+    assert.equal((await patch({homeOrder,avatar:'/f.jpg'})).status,200);
+    const me=await get(normalSessionToken);
+    assert.equal(me.preferences.avatar,'/f.jpg');
+    assert.deepEqual(me.preferences.homeOrder,homeOrder);
+    assert.equal((await get(adminSessionToken)).preferences.avatar,undefined);
+    assert.equal((await patch({avatar:null})).status,200);
+  } finally { db.exec('ROLLBACK TO profile_test; RELEASE profile_test'); }
+});
+
+test('schema 11 upgrade adds artwork without rewriting collections or their order', () => {
+  const { getDb, migrateCatalogSchema } = require('../media-store');
+  const db = getDb();
+  db.exec('SAVEPOINT collection_upgrade');
+  try {
+    db.exec(`DROP TABLE collection_art; DELETE FROM schema_migrations WHERE version = 12;
+      PRAGMA user_version = 11; INSERT INTO movie_collections(name) VALUES ('Old collection');
+      INSERT INTO collection_movies SELECT last_insert_rowid(), id, 0 FROM media_items WHERE media_type='movie' LIMIT 1`);
+    const before = db.prepare('SELECT * FROM collection_movies').all();
+    assert.ok(before.length);
+    migrateCatalogSchema(db);
+    assert.deepEqual(db.prepare('SELECT * FROM collection_movies').all(),before);
+    assert.equal(db.prepare('SELECT previous_version FROM schema_migrations WHERE version=12').get().previous_version,11);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM collection_art').get().n,0);
+  } finally { db.exec('ROLLBACK TO collection_upgrade; RELEASE collection_upgrade'); }
+});
+
 test('shared collections require an admin, preserve order, and omit hidden movies', async () => {
   const url = '/api/admin/collections';
   const { movies } = await (await clubRequest(url, adminSessionToken)).json();
@@ -714,11 +800,21 @@ test('shared collections require an admin, preserve order, and omit hidden movie
   const list = async () => (await fetch(baseUrl+'/api/collections').then((res) => res.json())).collections;
   const [saved] = await list();
   assert.deepEqual(saved.movies, ids);
+  const artUrl = baseUrl + '/api/collections/' + saved.id + '/art';
+  const logo = 'data:image/png;base64,' + fs.readFileSync(path.join(__dirname,'../web/icons/apple-touch-icon-v2.png')).toString('base64');
+  const art = { banner:null, logo };
+  assert.equal((await clubRequest(url, adminSessionToken, 'PUT', { ...saved, art:{ ...art, logo:'data:image/svg+xml;base64,AAAA' } })).status,400);
+  assert.equal((await clubRequest(url, adminSessionToken, 'PUT', { ...saved, art })).status,200);
+  assert.equal((await list())[0].hasArt,true);
+  assert.equal((await clubRequest(url, adminSessionToken, 'PUT', saved)).status,200);
+  assert.deepEqual(await fetch(artUrl).then(res=>res.json()), art);
+  assert.equal((await fetch(baseUrl+'/mobile/collections/'+saved.id+'/sample-collection')).status,200);
   const { setCatalogVisibility } = require('../media-store');
   setCatalogVisibility({ scope: 'movie', id: ids[0] }, true);
   assert.deepEqual((await list())[0]?.movies || [], ids.slice(1));
   setCatalogVisibility({ scope: 'movie', id: ids[0] }, false);
   assert.equal((await clubRequest(url + '/' + saved.id, adminSessionToken, 'DELETE')).status, 200);
+  assert.equal((await fetch(artUrl)).status,404);
   assert.deepEqual(await list(), []);
   assert.equal((await (await clubRequest(url, adminSessionToken)).json()).movies.length, ids.length);
 });

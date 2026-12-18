@@ -190,6 +190,10 @@ if (require.main === module && process.argv.includes('--serve')) {
         await page.evaluate(() => document.fonts.ready);
         const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
         if (overflow) failures.push(`${theme} horizontal page overflow at ${width}`);
+        if (theme==='midnight' && width>=1024 && await page.locator('body.midnight-scene-active').count()) {
+          const stage=await page.locator('.midnight-drivein').boundingBox();
+          assert.ok(stage.y+stage.height<=1001,'Wrapped banner must leave the whole drive-in visible');
+        }
         if (theme !== 'electric-lounge') {
           if (theme === 'video-store' && width === 360) {
             assert.ok(await page.locator('.store-window').isVisible());

@@ -5,6 +5,7 @@
   const catalogWindows = new Map();
   let catalogOwner = null;
   let returnPosition = null;
+  let collectionPosition = null;
   const h = (tag, className, text) => {
     const node = document.createElement(tag);
     if (className) node.className = className;
@@ -250,23 +251,27 @@
   }
 
   function positionContext() {
-    return JSON.stringify([currentUser?.id || 'guest', currentView, selectedGenreFilter, selectedSort, selectedWatchFilter, searchQuery]);
+    return JSON.stringify([currentUser?.id || 'guest', currentView, selectedGenreFilter, selectedSort, selectedWatchFilter, searchQuery,detailState?.collection?.id]);
   }
 
   function rememberPosition(button) {
     const peers = [...content.querySelectorAll('[data-media-key]')].filter((node) => node.dataset.mediaKey === button.dataset.mediaKey);
-    returnPosition = { context: positionContext(), id: button.dataset.mediaKey, occurrence: peers.indexOf(button),
+    const saved = { context: positionContext(), id: button.dataset.mediaKey, occurrence: peers.indexOf(button),
       offset: button.getBoundingClientRect().top, main: document.querySelector('.main').scrollTop, page: window.scrollY,
-      rails: [...content.querySelectorAll('.store-rack')].map((rail) => rail.scrollLeft) };
+      rails: [...content.querySelectorAll('.store-rack,.club-rail')].map((rail) => rail.scrollLeft) };
+    if (detailState?.collection) collectionPosition=saved;
+    else returnPosition=saved;
   }
 
   function restorePosition() {
-    const saved = returnPosition; returnPosition = null;
+    const saved = detailState?.collection ? collectionPosition : returnPosition;
+    if (detailState?.collection) collectionPosition=null;
+    else returnPosition=null;
     if (!saved || MyFlixThemes.current.id !== 'video-store' || saved.context !== positionContext()) return;
     const frame = requestAnimationFrame(() => {
-      if (detailState || saved.context !== positionContext()) return;
+      if ((detailState && !detailState.collection) || saved.context !== positionContext()) return;
       const main = document.querySelector('.main');
-      content.querySelectorAll('.store-rack').forEach((rail, index) => { rail.scrollLeft = saved.rails[index] || 0; });
+      content.querySelectorAll('.store-rack,.club-rail').forEach((rail, index) => { rail.scrollLeft = saved.rails[index] || 0; });
       main.scrollTop = saved.main; window.scrollTo(0, saved.page);
       const node = [...content.querySelectorAll('[data-media-key]')].filter((entry) => entry.dataset.mediaKey === saved.id)[saved.occurrence];
       if (!node) return;
@@ -321,5 +326,5 @@
     imprint.append(h('span', '', 'Good stories. Always on hand.'), barcode); card.append(imprint);
   }
 
-  window.VideoStore = { render, cover, decoratePosterFrame, decorateDetails, restorePosition, renderCollection, decorateMembership };
+  window.VideoStore = { render, cover, decoratePosterFrame, decorateDetails, rememberPosition, restorePosition, renderCollection, decorateMembership };
 })();

@@ -2,7 +2,7 @@ const fs = require('node:fs');
 const path = require('node:path');
 const { DatabaseSync } = require('node:sqlite');
 
-const version = 11;
+const version = 12;
 
 function backupBeforeUpgrade(directory) {
   const file = path.join(directory, 'my-media-app.sqlite');
@@ -29,6 +29,17 @@ function backupBeforeUpgrade(directory) {
 function migrate(db, old) {
   if (old > version) throw new Error('Database is newer than this server.');
   if (old === version) return;
+  if (old < 11) migrateCatalog(db);
+  db.exec(`CREATE TABLE IF NOT EXISTS collection_art (
+    collection_id INTEGER PRIMARY KEY REFERENCES movie_collections(id) ON DELETE CASCADE,
+    banner TEXT, logo TEXT
+  )`);
+  db.prepare('INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?,?)')
+    .run(version,old,Date.now(),old === 11 ? 'Collection banners and logos' : 'Viewing history, catalog, account controls and collection artwork');
+  if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Catalog integrity check failed.');
+}
+
+function migrateCatalog(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS schema_migrations (
       version INTEGER PRIMARY KEY, previous_version INTEGER NOT NULL,
@@ -149,9 +160,6 @@ function migrate(db, old) {
         ${kind === 'movie' ? "AND media_type='movie'" : ''};
     `);
   }
-  db.prepare('INSERT OR IGNORE INTO schema_migrations VALUES (?,?,?,?)')
-    .run(version,old,Date.now(),'Viewing history, archive, catalog relationships and account controls');
-  if (db.prepare('PRAGMA foreign_key_check').get()) throw new Error('Catalog integrity check failed.');
 }
 
 function storeCredits(db, kind, id, credits) {

@@ -17,7 +17,7 @@ app.stderr.on('data', (chunk) => { logs += chunk; });
       await new Promise((resolve) => setTimeout(resolve, 250));
     }
     assert.ok(healthy, logs);
-    for (const route of ['/desktop', '/mobile', '/movies', '/tv-shows', '/settings', '/account', '/search?q=test']) {
+    for (const route of ['/desktop', '/mobile', '/movies', '/tv-shows', '/settings', '/account', '/search?q=test', '/collections/1/test', '/mobile/collections/1/test']) {
       const response = await fetch(base + route);
       assert.equal(response.status, 200, route);
       assert.equal(response.headers.get('cache-control'), 'no-store');

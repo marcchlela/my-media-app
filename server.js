@@ -436,7 +436,6 @@ function createApp(options = {}) {
       return res.status(500).json({ ok: false, error: 'Could not save the poster.' });
     }
   });
-  app.use(express.json({ limit: '64kb', strict: true }));
   app.use((req, _res, next) => {
     const token = getSessionToken(req);
     const user = token ? getUserBySessionToken(token) : null;
@@ -444,6 +443,8 @@ function createApp(options = {}) {
     req.account = user ? { token, user } : null;
     next();
   });
+  app.put('/api/admin/collections', requireAdmin, express.json({ limit:'1600kb', strict:true }));
+  app.use(express.json({ limit: '64kb', strict: true }));
   app.use('/web', express.static(WEB_DIR, { fallthrough: true, maxAge: 0,
     setHeaders: (res) => res.setHeader('Cache-Control', webAssets.cacheControl(res.req)),
   }));
@@ -555,6 +556,7 @@ function createApp(options = {}) {
   });
 
   const optionalLibraryAuth = REQUIRE_AUTH ? requireAccount : (_req, _res, next) => next();
+  require('./discovery').register(app,requireAccount,optionalLibraryAuth);
   const sendLibrary = async (req, res) => {
     const data = JSON.stringify(getPublicLibrary(req.account?.user?.id || null));
     res.set('Cache-Control', 'private, no-store').vary('Accept-Encoding').type('json');
@@ -565,6 +567,12 @@ function createApp(options = {}) {
   };
   app.get('/api/library', optionalLibraryAuth, sendLibrary);
   app.get('/api/collections', optionalLibraryAuth, (_req, res) => res.json({ collections: club.collections() }));
+  app.get('/api/collections/:id/art', optionalLibraryAuth, (req, res) => {
+    const art = club.collectionArt(req.params.id, req.account?.user?.isAdmin === true);
+    res.set('Cache-Control','private, no-store');
+    if (!art) return res.status(404).json({ error:'Collection artwork not found.' });
+    res.json(art);
+  });
   app.get('/library', optionalLibraryAuth, sendLibrary);
 
   app.post('/api/account/progress', requireAccount, (req, res) => {

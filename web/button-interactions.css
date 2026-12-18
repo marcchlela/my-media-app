@@ -1,3 +1,18 @@
+::view-transition { pointer-events:none; }
+::view-transition-group(root), ::view-transition-old(root), ::view-transition-new(root) {
+  animation-duration:240ms;
+  animation-timing-function:cubic-bezier(.25,.65,.35,1);
+}
+@media (prefers-reduced-motion:no-preference) {
+  .modal-overlay, .auth-overlay, .club-dialog[open]::backdrop { animation:panel-fade 160ms ease-out; }
+  .modal-overlay > :first-child, .auth-overlay > :first-child, .club-dialog[open] {
+    animation:panel-arrive 220ms cubic-bezier(.2,.7,.25,1);
+  }
+}
+.store-rack, .club-rail, .home-horizontal-rail, .season-tabs { overscroll-behavior-x:contain; }
+@keyframes panel-fade { from { opacity:0; } }
+@keyframes panel-arrive { from { opacity:0; translate:0 10px; scale:.985; } }
+
 /* Independent scale leaves each theme's poster lifts and transforms intact. */
 body[data-app-theme][data-theme] :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']),
 body:not([data-app-theme]) :where(button, [role='button'], input[type='button'], input[type='submit'], input[type='reset']) {

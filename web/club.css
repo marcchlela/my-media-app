@@ -10,10 +10,21 @@ body .club-tile,body .club-stack {
 .club-poster { width:100%; aspect-ratio:2/3; object-fit:cover; border-radius:5px; background:var(--panel); box-shadow:0 6px 12px #0003; }
 body .club-stack { flex-basis:clamp(178px,23vw,278px); }
 .club-covers { aspect-ratio:1.5; display:flex; justify-content:center; align-items:center; overflow:hidden; padding:6%; border-radius:8px; background:radial-gradient(ellipse at 50% 100%,#42628b,#112039); }
-.club-covers img { height:95%; object-fit:cover; aspect-ratio:2/3; min-width:0; border-radius:3px; box-shadow:-6px 5px 15px #0007; }
-.club-covers img:first-child:not(:only-child) { transform:rotate(-7deg); }
-.club-covers img:last-child:not(:only-child) { transform:rotate(7deg); }
-.club-covers img:nth-child(2):not(:last-child) { margin-inline:-9%; transform:scale(1.09); z-index:1; }
+.club-covers > img { height:95%; object-fit:cover; aspect-ratio:2/3; min-width:0; border-radius:3px; box-shadow:-6px 5px 15px #0007; }
+.club-covers > .store-case { flex:0 0 34%; transform-origin:center; }
+.club-covers > :first-child:not(:only-child) { transform:rotate(-7deg); }
+.club-covers > :last-child:not(:only-child) { transform:rotate(7deg); }
+.club-covers > :nth-child(2):not(:last-child) { margin-inline:-7%; transform:scale(1.09); z-index:1; }
+.collection-hero {
+  position:relative; isolation:isolate; overflow:hidden; background:linear-gradient(115deg,#10264a,#23558b);
+  min-height:clamp(180px,23vw,320px); display:flex; flex-direction:column; justify-content:end; align-items:start;
+  padding:clamp(18px,3vw,44px); margin:14px 0 34px; border-radius:8px; color:white;
+}
+.collection-hero::before { content:''; position:absolute; inset:0; z-index:-1; background:linear-gradient(35deg,#061328f7,transparent 85%),linear-gradient(0deg,#07122691,transparent 60%); }
+.collection-backdrop { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:50% 36%; z-index:-2; }
+.collection-logo { width:min(50%,230px); height:clamp(60px,8vw,108px); object-fit:contain; object-position:left center; margin-bottom:18px; filter:drop-shadow(0 3px 9px #0007); }
+.collection-hero small { font:600 12px/1.5 var(--font-mono,monospace); text-transform:uppercase; letter-spacing:.13em; }
+body .collection-hero h1 { margin:6px 0 0; color:white; font:800 clamp(34px,5vw,68px)/1.08 var(--font-display,serif); overflow-wrap:anywhere; max-width:100%; }
 .club-dialog { width:min(840px,94vw); max-height:84dvh; padding:0 clamp(16px,3vw,30px) 24px; background:var(--surface,#201612); color:var(--text,#fff4db); border:1px solid var(--line); border-radius:10px; }
 .club-dialog::backdrop { background:#03070dc4; }
 .club-dialog-head,.club-tools,.club-request { display:flex; align-items:center; justify-content:space-between; gap:12px; }
@@ -23,11 +34,21 @@ body .club-stack { flex-basis:clamp(178px,23vw,278px); }
 .club-search { min-width:0; flex:1 1 180px; font:inherit; padding:12px; border:1px solid var(--line); border-radius:4px; background:var(--panel); color:inherit; }
 .club-grid { display:grid; gap:22px; grid-template-columns:repeat(auto-fill,minmax(min(115px,42%),1fr)); align-items:start; }
 .club-grid .club-tile { width:100%; }
-.club-banner,.club-requests { width:min(840px,100%); margin-top:22px; box-sizing:border-box; }
-.club-banner { position:relative; overflow:hidden; display:flex; align-items:end; justify-content:end; padding:12px; border-radius:8px 8px 0 0; background:repeating-linear-gradient(-45deg,#ffffff0c 0 2px,transparent 2px 9px),linear-gradient(120deg,#172c52,#28598a); }
-.club-banner.with-art { height:clamp(140px,21vw,260px); }
+.club-requests { width:min(840px,100%); margin-top:22px; box-sizing:border-box; }
+body .membership-card.club-profile { position:relative; overflow:hidden; isolation:isolate; }
+.club-profile > .club-profile-art { position:absolute; inset:0; z-index:-1; width:100%; height:100%; object-fit:cover; object-position:65% 35%; mask-image:linear-gradient(195deg,#000b,transparent 65%); }
+.club-profile-art[hidden],.collection-hero img[hidden] { display:none; }
+.club-profile .store-membership-band { position:relative; }
+.club-banner { display:flex; align-items:start; gap:8px; margin-bottom:12px; }
+.club-banner .club-change { font-size:13px; }
+body[data-app-theme='video-store'] .club-profile-art {
+  mask-image:linear-gradient(to right,transparent 12%,#0004 52%,black),linear-gradient(0deg,transparent 8%,black 67%);
+  mask-composite:intersect;
+}
+@media(max-width:650px) {
+  body[data-app-theme='video-store'] .club-profile-art { mask-image:linear-gradient(to bottom,black 74px,transparent 214px); }
+}
 .club-banner img { position:absolute; inset:0; width:100%; height:100%; object-fit:cover; object-position:center 32%; }
-body .club-banner + .membership-card { margin-top:0!important; }
 body .club-change { position:relative; color:white; border:1px solid #ffffff85; padding:10px 16px; border-radius:5px; font-weight:600; background:#101827de; cursor:pointer; }
 .club-requests { padding:16px 20px; border:1px solid var(--line); border-radius:5px; background:var(--surface,#201612); }
 .club-requests summary { font-weight:650; cursor:pointer; }

@@ -85,6 +85,8 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
     await page.locator('.nav-btn[data-view="settings"]').click(); await page.waitForTimeout(650);
     assert.equal(new URL(page.url()).pathname, '/settings'); assert.equal(await page.locator('.detail-card').count(), 0);
     delayCredits = false;
+    // The native crossfade is covered in store-upgrades. Exercise the fallback here.
+    await page.evaluate(() => { document.startViewTransition = undefined; });
     const before = await page.evaluate(() => window.pageFades);
     await page.locator('.nav-btn[data-view="account"]').click();
     assert.ok(await page.evaluate(() => window.pageFades) > before, 'Page navigation uses the short reveal');
