@@ -8,7 +8,9 @@ const Club = (() => {
     if (text != null) node.textContent = text;
     return node;
   };
-  function useAccount(saved) {
+  let ratings = new Map();
+  function useAccount(saved, scores) {
+    ratings = new Map((scores || []).map(row => [row.title_id,row.rating]));
     preferences = currentUser ? { ...saved } : { spoilers: localStorage.getItem('myflix:guest-spoilers') === '1' };
     if (preferences.theme) MyFlixThemes.select(preferences.theme);
     else if (currentUser && saved && MyFlixThemes.current.id !== 'electric-lounge') save({ theme: MyFlixThemes.current.id });
@@ -171,6 +173,7 @@ const Club = (() => {
     const requests = el('details', 'club-requests');
     const summary = el('summary', '', 'My suggestions');
     requests.append(summary); page.append(card, requests);
+    activity(page, entries);
     requests.ontoggle = async () => {
       if (!requests.open) return;
       const list = el('div', 'club-request-list', 'Checking suggestions...');
@@ -192,5 +195,135 @@ const Club = (() => {
       } catch { list.textContent = 'Could not load requests. Close and reopen to retry.'; }
     };
   }
-  return { useAccount, save, loadCollections, home, related, account, spoilers: () => !!preferences.spoilers, personalized: () => preferences.personalized !== false };
+  const activityApi = '/api/account/activity';
+  function rememberSearch(query) {
+    if (!currentUser || query.length > 120 || preferences.searchHistory === false) return;
+    apiRequest(activityApi + '/searches', { method:'POST',body:{query,ownerId:currentUser.id} }).catch(() => {});
+  }
+  function rating(parent,id,kind) {
+    if (!currentUser || !id) return;
+    const ownerId = currentUser.id;
+    const label = el('label','club-rating','Your rating');
+    const input = el('select','');
+    input.add(new Option('Not rated','0'));
+    for (let n=10; n>0; n--) input.add(new Option(n + ' / 10',String(n)));
+    input.value = String(ratings.get(id) || 0);
+    const status = el('small','');
+    status.setAttribute('role','status');
+    input.onchange = async () => {
+      const value = Number(input.value);
+      input.disabled = true;
+      try {
+        await apiRequest(activityApi+'/rating',{method:'PUT',body:{ownerId,id,kind,rating:value}});
+        if (currentUser?.id !== ownerId) return;
+        if (value) ratings.set(id,value); else ratings.delete(id);
+        status.textContent = value ? 'Saved' : 'Removed';
+      } catch {
+        input.value = String(ratings.get(id) || 0);
+        status.textContent = 'Could not save. Try again.';
+      } finally { input.disabled = false; }
+    };
+    label.append(input,status);
+    parent.append(label);
+  }
+  function activity(page, entries) {
+    const ownerId = currentUser.id;
+    const panel = el('details','club-requests club-activity');
+    const tabs = el('div','club-tabs');
+    const list = el('div','club-request-list');
+    const notice = el('small','');
+    notice.setAttribute('role','status');
+    panel.append(el('summary','','My activity & devices'), tabs, notice, list);
+    page.append(panel);
+    let active = 'History', offset = 0, generation = 0;
+    const time = ms => new Date(ms).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'});
+    const range = new Intl.DateTimeFormat(undefined,{dateStyle:'medium',timeStyle:'short'});
+    const duration = seconds => {
+      const n = Math.floor(seconds);
+      return Math.floor(n/60) + 'm ' + n%60 + 's';
+    };
+    function button(text,click) {
+      const node = el('button','ghost-btn',text);
+      node.type='button'; node.onclick=click;
+      return node;
+    }
+    function row(title,description,action) {
+      const item = el('div','club-request'), copy = el('div','');
+      copy.append(el('strong','',title),el('small','',description));
+      item.append(copy);
+      if (action) item.append(action);
+      list.append(item);
+    }
+    function remove(path,data,question,text='Remove') {
+      return button(text, async event => {
+        if (!confirm(question)) return;
+        const btn = event.currentTarget;
+        btn.disabled=true;
+        try {
+          await apiRequest(activityApi+'/'+path,{method:'DELETE',body:{ownerId,...data}});
+          if (currentUser?.id !== ownerId) return;
+          if (path==='history') {
+            if (!await loadLibrary()) return;
+            const next = document.querySelector('.club-activity');
+            if (next) next.open=true;
+          } else await refresh();
+        } catch { notice.textContent='Could not update your account. Try again.'; }
+        finally { btn.disabled=false; }
+      });
+    }
+    async function refresh() {
+      const current = ++generation;
+      for (const tab of tabs.children) tab.setAttribute('aria-pressed',String(tab.textContent===active));
+      list.replaceChildren();
+      notice.textContent='Loading...';
+      try {
+        const data = await apiRequest(activityApi+'?offset='+offset);
+        if (current!==generation || currentUser?.id!==ownerId || !panel.isConnected) return;
+        notice.textContent='';
+        if (active==='History') {
+          for (const play of data.history) {
+            const name = play.show_title ? play.show_title+' / S'+play.season_number+' E'+play.episode_number : play.title;
+            const title = play.archived ? name+' (removed from library)' : name;
+            const when = range.formatRange ? range.formatRange(play.started_at,play.ended_at) : time(play.started_at)+' to '+time(play.ended_at);
+            row(title,when+' · '+duration(play.watched_seconds)+' watched',
+              remove('history',{playbackId:play.playback_id},'Remove this viewing session and update your resume point?'));
+          }
+          if (!data.history.length) notice.textContent='No dated sessions yet. Earlier totals may still appear in your statistics.';
+          const tools = el('div','club-tabs');
+          if (offset) tools.append(button('Newer',()=>{offset-=20;refresh();}));
+          if (data.more) tools.append(button('Older',()=>{offset+=20;refresh();}));
+          tools.append(remove('history',{all:true},'Clear all viewing sessions, watched totals and resume points on this account? This cannot be undone.','Clear history'));
+          list.append(tools);
+        } else if (active==='Searches') {
+          const label=el('label','club-rating','Save recent searches');
+          const toggle=el('input','');
+          toggle.type='checkbox'; toggle.checked=preferences.searchHistory!==false;
+          toggle.onchange=()=>save({searchHistory:toggle.checked});
+          label.append(toggle); list.append(label);
+          for (const {query} of data.searches) {
+            const link = button(query,()=>{searchInput.value=query;submitLibrarySearch();});
+            const line=el('div','club-request');
+            line.append(link,remove('searches',{query},'Remove this search?'));
+            list.append(line);
+          }
+          if (data.searches.length) list.append(remove('searches',{all:true},'Clear your recent searches?','Clear searches'));
+          else notice.textContent='No recent searches.';
+        } else if (active==='Ratings') {
+          for (const score of data.ratings) {
+            const match=entries.find(entry=>entry.key===score.title_id);
+            if (match) row(match.title,score.rating+' / 10',button('View',match.open));
+          }
+          if (!list.children.length) notice.textContent='Rate a movie or show on its details page.';
+        } else {
+          for (const device of data.devices) row(device.device+(device.current?' (this device)':''),'Last active: '+time(device.last_seen_at));
+          if (data.devices.length>1) list.append(remove('devices',{},'Sign out all other devices?','Sign out other devices'));
+        }
+      } catch { if (current===generation) notice.textContent='Could not load activity. Reopen to retry.'; }
+    }
+    for (const name of ['History','Searches','Ratings','Devices']) {
+      tabs.append(button(name,()=>{active=name;offset=0;refresh();}));
+    }
+    panel.ontoggle=()=>{if(panel.open) refresh();};
+  }
+  return { useAccount, save, loadCollections, home, related, account, rating, rememberSearch, spoilers: () => !!preferences.spoilers, personalized: () => preferences.personalized !== false };
 })();

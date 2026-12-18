@@ -31,6 +31,17 @@ body .club-banner + .membership-card { margin-top:0!important; }
 body .club-change { position:relative; color:white; border:1px solid #ffffff85; padding:10px 16px; border-radius:5px; font-weight:600; background:#101827de; cursor:pointer; }
 .club-requests { padding:16px 20px; border:1px solid var(--line); border-radius:5px; background:var(--surface,#201612); }
 .club-requests summary { font-weight:650; cursor:pointer; }
+.club-tabs,.club-rating { display:flex; flex-wrap:wrap; align-items:center; gap:10px; margin:14px 0; }
+.club-rating { font-size:14px; font-weight:600; }
+.club-rating select { font:inherit; min-height:40px; width:auto; padding:6px 12px; cursor:pointer; }
+.club-activity .club-tabs button[aria-pressed="true"] { color:var(--surface); background:var(--text); }
+.club-activity .club-request small { margin-top:6px; line-height:1.5; }
+.club-activity .club-request > :first-child { min-width:0; white-space:normal; overflow-wrap:anywhere; height:auto; }
+@media(max-width:540px) {
+  .club-activity .club-tabs { display:grid; grid-template-columns:1fr 1fr; }
+  .club-activity .club-tabs button { width:100%; min-width:0; padding-inline:5px; }
+  .club-activity .club-request { flex-wrap:wrap; }
+}
 .club-request-list { margin-top:14px; }
 .club-request { padding:13px 0; border-top:1px solid var(--line); overflow-wrap:anywhere; }
 .club-request > :last-child { flex-shrink:0; }

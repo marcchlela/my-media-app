@@ -45,6 +45,7 @@ const { chromium } = require(process.env.MYFLIX_PLAYWRIGHT_PATH || '../.data/the
     await primary.click();
     await page.waitForSelector('.progress-sync-warning:not([hidden])');
     assert.ok(saves[0].position >= 6);
+    await page.waitForFunction(() => player.currentTime > 6.6);
     await page.evaluate(() => player.pause());
     offline = false;
     await page.evaluate(() => dispatchEvent(new Event('online')));
@@ -52,6 +53,49 @@ const { chromium } = require(process.env.MYFLIX_PLAYWRIGHT_PATH || '../.data/the
     assert.ok(saves.length >= 2);
     assert.equal(saves[1].playbackId, saves[0].playbackId);
     assert.ok(saves[1].playedSeconds < 5);
+    const paused = saves.at(-1);
+    assert.ok(paused.startedAt > 0 && paused.endedAt > paused.startedAt);
+    assert.ok(paused.startPosition >= 5.95 && paused.startPosition < 6.5);
+    assert.ok(paused.endPosition > 6.5 && paused.playedSeconds > 0);
+    const seekSave = page.waitForRequest(request => request.url().endsWith('/api/account/progress')
+      && request.postDataJSON().position < 3);
+    await page.evaluate(async () => {
+      const done = new Promise(resolve => player.addEventListener('seeked', resolve, { once: true }));
+      player.currentTime = 2;
+      await done;
+      window.dispatchEvent(new Event('pagehide'));
+    });
+    const seek = (await seekSave).postDataJSON();
+    assert.equal(seek.endedAt, paused.endedAt);
+    assert.equal(seek.endPosition, paused.endPosition);
+    assert.equal(seek.playedSeconds, paused.playedSeconds);
+    assert.equal(seek.playbackId, paused.playbackId);
+    await page.evaluate(() => player.play());
+    await page.waitForFunction(() => player.currentTime > 2.5);
+    const resumedSave = page.waitForRequest(request => request.url().endsWith('/api/account/progress')
+      && request.postDataJSON().playedSeconds > seek.playedSeconds);
+    await page.evaluate(() => player.pause());
+    const resumed = (await resumedSave).postDataJSON();
+    assert.equal(resumed.playbackId, paused.playbackId);
+    assert.equal(resumed.startedAt, paused.startedAt);
+    assert.ok(resumed.endPosition < paused.endPosition);
+    assert.ok(resumed.endedAt > paused.endedAt);
+    const nextSession = page.waitForRequest(request => {
+      if (!request.url().endsWith('/api/account/progress')) return false;
+      const body = request.postDataJSON();
+      return body.playbackId !== resumed.playbackId && body.playedSeconds > 0;
+    });
+    await page.evaluate(async () => {
+      const realNow = Date.now;
+      Date.now = () => realNow() + 31 * 60 * 1000;
+      await player.play();
+    });
+    await page.waitForFunction(() => player.currentTime > 3.2);
+    await page.evaluate(() => player.pause());
+    const afterBreak = (await nextSession).postDataJSON();
+    assert.ok(afterBreak.startedAt - resumed.endedAt >= 30 * 60 * 1000);
+    assert.ok(afterBreak.playedSeconds < 3);
+    assert.ok(Math.abs(afterBreak.startPosition - resumed.position) < 0.3);
     await page.locator('#timelineRange').hover();
     await page.waitForSelector('#seekPreview video:not([hidden])');
     await page.evaluate(() => closePlayer());
@@ -71,7 +115,7 @@ const { chromium } = require(process.env.MYFLIX_PLAYWRIGHT_PATH || '../.data/the
     await page.locator('.movie-night-wheel').click();
     await page.getByText('NO MATCHES').waitFor();
     assert.deepEqual(errors, []);
-    console.log('PASS: Resume, failed sync/retry, playback time, scrub preview, Start Over, missing episode, credits completion, runtime limits.');
+    console.log('PASS: Resume, failed sync/retry, session timestamps, paused seek, played time, scrub preview, Start Over, missing episode, credits completion, runtime limits.');
   } finally {
     await browser?.close();
     server.closeAllConnections();

@@ -1,4 +1,4 @@
-const { getDb } = require('./media-store');
+const { getDb, atomic } = require('./media-store');
 
 function preferences(userId) {
   if (!userId) return {};
@@ -13,7 +13,7 @@ function savePreferences(userId, patch) {
   for (const [key, value] of Object.entries(patch)) {
     if (key === 'theme') {
       if (!['archive','electric-lounge','video-store','the-shelf','midnight','broadcast'].includes(value)) return null;
-    } else if (key === 'spoilers' || key === 'personalized') {
+    } else if (key === 'spoilers' || key === 'personalized' || key === 'searchHistory') {
       if (typeof value !== 'boolean') return null;
     } else if (key === 'banner') {
       if (value !== null && (typeof value !== 'string' || !db.prepare(`
@@ -30,11 +30,14 @@ function savePreferences(userId, patch) {
 
 function collections(admin = false) {
   const db = getDb();
-  const ids = new Set(db.prepare("SELECT id FROM media_items WHERE media_type='movie'" +
-    (admin ? '' : ' AND hidden=0 AND available=1')).all().map((row) => row.id));
-  return db.prepare('SELECT * FROM movie_collections ORDER BY id').all()
-    .map((row) => ({ ...row, movies: JSON.parse(row.movies).filter((id) => ids.has(id)) }))
-    .filter((row) => admin || row.movies.length);
+  const rows = db.prepare('SELECT id,name FROM movie_collections ORDER BY id').all();
+  const groups = new Map(rows.map(row => [row.id, { ...row, movies: [] }]));
+  for (const link of db.prepare(`SELECT collection_id,media_id FROM collection_movies
+    JOIN media_items m ON m.id=media_id WHERE ? OR (m.hidden=0 AND m.available=1)
+    ORDER BY collection_id,ordinal`).all(Number(admin))) {
+    groups.get(link.collection_id).movies.push(link.media_id);
+  }
+  return [...groups.values()].filter(row => admin || row.movies.length);
 }
 
 function saveCollection(input) {
@@ -46,10 +49,17 @@ function saveCollection(input) {
   const find = db.prepare("SELECT id FROM media_items WHERE id=? AND media_type='movie'");
   if (movies.some((id) => !find.get(id))) return false;
   if (input.id != null && !Number.isSafeInteger(input.id)) return false;
-  const result = input.id == null
-    ? db.prepare('INSERT OR IGNORE INTO movie_collections (name,movies) VALUES (?,?)').run(name, JSON.stringify(movies))
-    : db.prepare('UPDATE OR IGNORE movie_collections SET name=?, movies=? WHERE id=?').run(name, JSON.stringify(movies), input.id);
-  return result.changes === 1;
+  return atomic(db, () => {
+    const result = input.id == null
+      ? db.prepare('INSERT OR IGNORE INTO movie_collections(name) VALUES (?)').run(name)
+      : db.prepare('UPDATE OR IGNORE movie_collections SET name=? WHERE id=?').run(name,input.id);
+    if (!result.changes) return false;
+    const id = input.id ?? result.lastInsertRowid;
+    db.prepare('DELETE FROM collection_movies WHERE collection_id=?').run(id);
+    const insert = db.prepare('INSERT INTO collection_movies VALUES (?,?,?)');
+    movies.forEach((movie, index) => insert.run(id,movie,index));
+    return true;
+  });
 }
 
 function libraryChecks() {

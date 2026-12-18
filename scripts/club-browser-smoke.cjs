@@ -20,6 +20,8 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
     const user = { id:1, firstName:'Alex', lastName:'Viewer', email:'viewer@example.test', isAdmin:true };
     const api = {
       '/api/account/me': { user, authenticated:true, preferences },
+      '/api/account/activity': { history:[{title:'The Quiet Coast',playback_id:'test-session',started_at:Date.now()-640000,ended_at:Date.now(),watched_seconds:605}],
+        searches:[{query:'Adventure'}],ratings:[],devices:[{device:'Safari on iOS',current:true,last_seen_at:Date.now()}] },
       '/api/library': library,
       '/api/collections': { collections },
       '/api/admin/collections': { collections, movies },
@@ -73,6 +75,8 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
       await page.locator('.club-stack').click();
       await shot('collection-'+width,'.club-dialog');
       await page.locator('.club-grid button').first().click();
+      await page.locator('.club-rating select').selectOption('9');
+      await page.locator('.club-rating small').getByText('Saved').waitFor();
       await page.locator('.club-rail').last().scrollIntoViewIfNeeded();
       await shot('related-'+width,'.club-tile');
       await page.goto(base+site+'/account');
@@ -80,8 +84,21 @@ const output = path.resolve(__dirname, '../.data/theme-previews');
       await page.locator('.club-grid button').first().click();
       await page.locator('.club-banner').scrollIntoViewIfNeeded();
       await shot('banner-'+width,'.club-banner.with-art');
-      await page.locator('.club-requests summary').click();
+      await page.locator('.club-requests summary').first().click();
       await shot('account-'+width,'.club-status');
+      await page.locator('.club-activity summary').click();
+      const panel = page.locator('.club-activity');
+      await panel.getByText('Clear history').waitFor();
+      await panel.evaluate(node=>node.scrollIntoView({block:'center'}));
+      await shot('activity-'+width,'.club-activity .club-request');
+      let confirmed = false;
+      page.once('dialog', async dialog => { confirmed = dialog.type()==='confirm'; await dialog.dismiss(); });
+      await panel.getByText('Clear history').click();
+      assert.ok(confirmed);
+      await panel.getByText('Searches',{exact:true}).click();
+      await panel.getByText('Adventure').waitFor();
+      await panel.getByText('Devices',{exact:true}).click();
+      await panel.getByText('Safari on iOS',{exact:false}).waitFor();
       await page.goto(base+site+'/tv-shows');
       await page.locator('.store-media-card').first().click();
       await page.waitForFunction(()=>!detailState?.loading);

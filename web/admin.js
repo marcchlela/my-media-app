@@ -356,13 +356,16 @@ async function renderChecks() {
 }
 
 async function renderDeployments() {
-  const { deployments, telegramEnabled } = await api('/api/admin/deployments');
+  const { deployments, telegramEnabled, migrations=[] } = await api('/api/admin/deployments');
   content.innerHTML = `<div class="section-heading"><div><h2>Release history</h2><p>Recorded when production starts with a different build. Restarts of the same build are grouped.</p></div>
     <span class="status-badge">Telegram imports: ${telegramEnabled ? 'configured' : 'off'}</span></div>
     ${deployments.map((item, i) => `<section class="panel"><div class="panel-title"><h3>v${escapeHtml(item.version)} / ${escapeHtml(item.revision || item.build.slice(0,10))}</h3>
     <span>${!i ? 'Latest / ' : ''}${new Date(item.started).toLocaleString()}</span></div>
     <textarea class="admin-input" rows="3" maxlength="3000" aria-label="Release notes" placeholder="Add release notes...">${escapeHtml(item.notes)}</textarea>
     <div class="modal-actions"><button class="admin-button" data-notes="${item.id}">Save notes</button></div></section>`).join('') || empty('History starts with the next production deployment.')}`;
+  if (migrations.length) content.insertAdjacentHTML('beforeend', '<section class="panel"><h3>Database migrations</h3>' +
+    migrations.map(m => '<p>Schema ' + Number(m.previous_version) + ' to ' + Number(m.version) + ' / ' +
+      new Date(m.applied_at).toLocaleString() + '</p><small>' + escapeHtml(m.description) + '</small>').join('') + '</section>');
   for (const button of content.querySelectorAll('[data-notes]')) button.onclick = async () => {
     button.disabled = true;
     try {

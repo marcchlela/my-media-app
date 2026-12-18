@@ -4,7 +4,8 @@ const path = require('path');
 const { ensureDatabase } = require('./account-store');
 const { normalizeComparable } = require('./media-utils');
 
-const CATALOG_SCHEMA_VERSION = 9;
+const schema = require('./library-schema');
+const CATALOG_SCHEMA_VERSION = schema.version;
 const initialized = new WeakSet();
 
 function now() {
@@ -28,7 +29,26 @@ function ensureColumn(db, tableName, columnName, definition) {
   if (!columns.has(columnName)) db.exec(`ALTER TABLE ${tableName} ADD COLUMN ${columnName} ${definition}`);
 }
 
+function atomic(db, work) {
+  // Savepoints also work inside an existing transaction.
+  db.exec('SAVEPOINT catalog_write');
+  try {
+    const result = work();
+    db.exec('RELEASE catalog_write');
+    return result;
+  } catch (error) {
+    db.exec('ROLLBACK TO catalog_write; RELEASE catalog_write');
+    throw error;
+  }
+}
+
 function migrateCatalogSchema(db = ensureDatabase()) {
+  atomic(db, () => applyCatalogSchema(db));
+  initialized.add(db);
+  return db;
+}
+
+function applyCatalogSchema(db) {
   db.exec(`
     CREATE TABLE IF NOT EXISTS app_settings (
       setting_key TEXT PRIMARY KEY,
@@ -154,6 +174,22 @@ function migrateCatalogSchema(db = ensureDatabase()) {
       PRIMARY KEY (user_id, media_id, playback_id)
     );
 
+    -- Undated counters (legacy estimates and older clients) have no session row.
+    CREATE TABLE IF NOT EXISTS viewing_sessions (
+      user_id INTEGER NOT NULL,
+      media_id TEXT NOT NULL,
+      playback_id TEXT NOT NULL,
+      started_at INTEGER NOT NULL CHECK(started_at > 0),
+      ended_at INTEGER NOT NULL CHECK(ended_at >= started_at),
+      start_position REAL NOT NULL CHECK(start_position >= 0),
+      end_position REAL NOT NULL CHECK(end_position >= 0),
+      duration REAL NOT NULL CHECK(duration > 0),
+      completed INTEGER NOT NULL CHECK(completed IN (0, 1)),
+      PRIMARY KEY (user_id, media_id, playback_id),
+      FOREIGN KEY (user_id, media_id, playback_id)
+        REFERENCES playback_totals(user_id, media_id, playback_id) ON DELETE CASCADE
+    ) WITHOUT ROWID;
+
     CREATE TABLE IF NOT EXISTS media_favorites (
       user_id INTEGER NOT NULL,
       target_type TEXT NOT NULL CHECK(target_type IN ('movie', 'show')),
@@ -210,6 +246,10 @@ function migrateCatalogSchema(db = ensureDatabase()) {
     CREATE INDEX IF NOT EXISTS idx_media_items_available ON media_items(available);
     CREATE INDEX IF NOT EXISTS idx_media_items_identity ON media_items(media_type, normalized_title, file_size);
     CREATE INDEX IF NOT EXISTS idx_subtitles_media ON subtitles(media_id);
+    CREATE INDEX IF NOT EXISTS idx_viewing_sessions_user_time ON viewing_sessions(user_id, started_at DESC);
+    CREATE INDEX IF NOT EXISTS idx_playback_totals_media ON playback_totals(media_id);
+    CREATE INDEX IF NOT EXISTS idx_watch_progress_media ON media_watch_progress(media_id);
+    CREATE INDEX IF NOT EXISTS idx_suggestions_user_time ON media_suggestions(user_id, created_at DESC);
   `);
 
   ensureColumn(db, 'shows', 'source_title', 'TEXT');
@@ -226,6 +266,8 @@ function migrateCatalogSchema(db = ensureDatabase()) {
   ensureColumn(db, 'media_items', 'marker_analyzed_at', 'INTEGER');
   ensureColumn(db, 'media_items', 'marker_analysis_version', 'INTEGER NOT NULL DEFAULT 0');
   ensureColumn(db, 'subtitles', 'enabled', 'INTEGER NOT NULL DEFAULT 1');
+  ensureColumn(db, 'media_watch_progress', 'ever_completed', 'INTEGER NOT NULL DEFAULT 0 CHECK(ever_completed IN (0, 1))');
+  ensureColumn(db, 'media_watch_progress', 'last_playback_id', 'TEXT');
   db.exec(`
     UPDATE shows SET source_title = title WHERE source_title IS NULL OR source_title = '';
     UPDATE media_items SET source_title = title WHERE source_title IS NULL OR source_title = '';
@@ -237,11 +279,13 @@ function migrateCatalogSchema(db = ensureDatabase()) {
     db.exec(`INSERT OR IGNORE INTO playback_totals
       SELECT user_id, media_id, 'legacy', MIN(position, duration) FROM media_watch_progress`);
   }
+  if (currentVersion < 10) {
+    db.exec('UPDATE media_watch_progress SET ever_completed = 1 WHERE completed = 1');
+  }
+  schema.migrate(db, currentVersion);
   if (currentVersion < CATALOG_SCHEMA_VERSION) {
     db.exec(`PRAGMA user_version = ${CATALOG_SCHEMA_VERSION};`);
   }
-  initialized.add(db);
-  return db;
 }
 
 function getDb() {
@@ -757,48 +801,88 @@ function getMimeType(filename) {
   }[ext] || 'application/octet-stream';
 }
 
+function saveViewingSession(db, userId, mediaId, input, progress) {
+  const { playbackId, playedSeconds, startedAt, endedAt, startPosition, endPosition } = input;
+  if (typeof playbackId !== 'string' || !/^[a-z0-9-]{12,80}$/i.test(playbackId)
+      || !Number.isFinite(playedSeconds) || playedSeconds <= 0) return;
+
+  const dated = startedAt != null || endedAt != null;
+  if (dated && (!Number.isSafeInteger(startedAt) || !Number.isSafeInteger(endedAt)
+      || startedAt <= 0 || endedAt < startedAt || !Number.isFinite(startPosition)
+      || !Number.isFinite(endPosition) || startPosition < 0 || endPosition < 0)) return;
+
+  // Preserve the interval if the device clock is ahead of the server.
+  const skew = dated ? Math.max(0, endedAt - progress.updatedAt) : 0;
+  if (dated && startedAt <= skew) return;
+  const seconds = Math.min(86400, playedSeconds, dated ? (endedAt - startedAt) / 1000 : Infinity);
+  if (!seconds) return;
+  // One cumulative counter per play, even on retries or out-of-order delivery.
+  const result = db.prepare(`
+    INSERT INTO playback_totals (user_id, media_id, playback_id, seconds) VALUES (?, ?, ?, ?)
+    ON CONFLICT(user_id, media_id, playback_id) DO UPDATE SET seconds = excluded.seconds
+    WHERE excluded.seconds >= playback_totals.seconds
+  `).run(userId, mediaId, playbackId, seconds);
+  if (!dated || !result.changes) return;
+
+  db.prepare(`
+    INSERT INTO viewing_sessions (user_id, media_id, playback_id, started_at, ended_at,
+      start_position, end_position, duration, completed) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT(user_id, media_id, playback_id) DO UPDATE SET
+      ended_at = excluded.ended_at, end_position = excluded.end_position,
+      duration = excluded.duration, completed = MAX(viewing_sessions.completed, excluded.completed)
+    WHERE excluded.ended_at >= viewing_sessions.ended_at
+  `).run(userId, mediaId, playbackId, startedAt - skew, endedAt - skew,
+    Math.min(startPosition, progress.duration), Math.min(endPosition, progress.duration),
+    progress.duration, progress.percent === 100 ? 1 : 0);
+}
+
 function saveMediaProgress(userId, mediaId, input) {
   const db = getDb();
   if (!userId || !getPrivateMedia(mediaId)) return null;
   const duration = Number(input?.duration);
   const position = Number(input?.position);
-  if (!(duration > 0)) return null;
+  if (!Number.isFinite(duration) || duration <= 0 || !Number.isFinite(position)) return null;
   const safePosition = Math.max(0, Math.min(Number.isFinite(position) ? position : 0, duration));
   let percent = Number.isFinite(Number(input?.percent)) ? Number(input.percent) : (safePosition / duration) * 100;
   percent = Math.max(0, Math.min(100, percent));
   if (input?.completed || percent >= 92 || safePosition >= duration - 2) percent = 100;
-  const updatedAt = Math.min(Number(input?.updatedAt) || now(), now());
-  // Cumulative per-play counters make retries idempotent, including after a lost response.
-  if (typeof input.playbackId === 'string' && /^[a-z0-9-]{12,80}$/i.test(input.playbackId)
-      && Number.isFinite(input.playedSeconds) && input.playedSeconds > 0) {
+  const timestamp = Number(input.updatedAt);
+  const updatedAt = Number.isSafeInteger(timestamp) && timestamp > 0 ? Math.min(timestamp, now()) : now();
+  const progress = { position: safePosition, duration, percent, updatedAt };
+  if (db.prepare(`SELECT 1 FROM history_resets WHERE user_id=? AND cleared_at>=?
+      UNION ALL SELECT 1 FROM forgotten_plays WHERE user_id=? AND playback_id=?`)
+    .get(userId, updatedAt, userId, typeof input.playbackId === 'string' ? input.playbackId : '')) return progress;
+  return atomic(db, () => {
+    saveViewingSession(db, userId, mediaId, input, progress);
     db.prepare(`
-      INSERT INTO playback_totals VALUES (?, ?, ?, ?)
-      ON CONFLICT(user_id, media_id, playback_id) DO UPDATE SET seconds = MAX(seconds, excluded.seconds)
-    `).run(userId, mediaId, input.playbackId, Math.min(86400, input.playedSeconds));
-  }
-  db.prepare(`
-    INSERT INTO media_watch_progress (user_id, media_id, position, duration, percent, completed, updated_at)
-    VALUES (?, ?, ?, ?, ?, ?, ?)
-    ON CONFLICT(user_id, media_id) DO UPDATE SET
-      position = excluded.position, duration = excluded.duration, percent = excluded.percent,
-      completed = excluded.completed, updated_at = excluded.updated_at
-    WHERE excluded.updated_at >= media_watch_progress.updated_at
-  `).run(userId, mediaId, safePosition, duration, percent, percent >= 100 ? 1 : 0, updatedAt);
-  return { position: safePosition, duration, percent, updatedAt };
+      INSERT INTO media_watch_progress (user_id, media_id, position, duration, percent, completed, ever_completed, updated_at, last_playback_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(user_id, media_id) DO UPDATE SET
+        position = excluded.position, duration = excluded.duration, percent = excluded.percent,
+        ever_completed = MAX(media_watch_progress.ever_completed, media_watch_progress.completed, excluded.completed),
+        completed = excluded.completed, updated_at = excluded.updated_at, last_playback_id = excluded.last_playback_id
+      WHERE excluded.updated_at >= media_watch_progress.updated_at
+    `).run(userId, mediaId, safePosition, duration, percent, Number(percent === 100), Number(percent === 100), updatedAt,
+      typeof input.playbackId === 'string' && input.playbackId.length <= 80 ? input.playbackId : null);
+    return progress;
+  });
 }
 
 function getViewingStats(userId) {
   if (!userId) return null;
   const row = getDb().prepare(`
+    WITH titles AS (
+      SELECT p.media_id,m.media_type,m.show_id,p.ever_completed FROM media_watch_progress p
+        JOIN media_items m ON m.id=p.media_id WHERE p.user_id=?
+      UNION ALL SELECT media_id,media_type,show_id,completed FROM archived_plays WHERE user_id=?
+    )
     SELECT
-      (SELECT COALESCE(SUM(seconds), 0) FROM playback_totals WHERE user_id = ?) AS watched_seconds,
-      COUNT(DISTINCT CASE WHEN items.media_type = 'movie' AND progress.completed = 1 THEN items.id END) AS movies_watched,
-      COUNT(DISTINCT CASE WHEN items.media_type = 'episode' AND progress.completed = 1 THEN items.id END) AS episodes_watched,
-      COUNT(DISTINCT CASE WHEN items.media_type = 'episode' THEN items.show_id END) AS shows_started
-    FROM media_watch_progress progress
-    JOIN media_items items ON items.id = progress.media_id
-    WHERE progress.user_id = ?
-  `).get(userId, userId);
+      (SELECT COALESCE(SUM(seconds),0) FROM playback_totals WHERE user_id=?)
+        + (SELECT COALESCE(SUM(watched_seconds),0) FROM archived_plays WHERE user_id=?) AS watched_seconds,
+      COUNT(DISTINCT CASE WHEN media_type='movie' AND ever_completed=1 THEN media_id END) AS movies_watched,
+      COUNT(DISTINCT CASE WHEN media_type='episode' AND ever_completed=1 THEN media_id END) AS episodes_watched,
+      COUNT(DISTINCT show_id) AS shows_started FROM titles
+  `).get(userId,userId,userId,userId);
   const watchedSeconds = Number(row?.watched_seconds) || 0;
   return {
     watchedSeconds,
@@ -1203,11 +1287,14 @@ function updateMediaSuggestionStatus(id, status) {
 
 function migrateLegacyAccountState() {
   const db = getDb();
+  if (db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_watch_progress'").get()) {
+    return atomic(db, () => schema.importArchive(db));
+  }
   db.exec(`
     INSERT OR IGNORE INTO media_watch_progress (
-      user_id, media_id, position, duration, percent, completed, updated_at
+      user_id, media_id, position, duration, percent, completed, ever_completed, updated_at
     )
-    SELECT wp.user_id, mi.id, wp.position, wp.duration, wp.percent, wp.completed, wp.updated_at
+    SELECT wp.user_id, mi.id, wp.position, wp.duration, wp.percent, wp.completed, wp.completed, wp.updated_at
     FROM watch_progress wp
     JOIN media_items mi ON mi.file_path = wp.media_path;
 
@@ -1220,6 +1307,7 @@ function migrateLegacyAccountState() {
 }
 
 module.exports = {
+  atomic,
   applyAdminMetadata,
   clearAdminMetadata,
   createMediaSuggestion,

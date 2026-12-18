@@ -1052,6 +1052,7 @@ function submitLibrarySearch() {
   }
   if (!detailState && !routeError) setLibraryLocation(currentView, searchQuery);
   setLibraryLocation('search', query, true);
+  Club.rememberSearch(query);
   searchQuery = query;
   detailState = null;
   routeError = null;
@@ -2795,16 +2796,18 @@ function openAuthModal(mode) {
 
 async function loadSessionUser() {
   let preferences;
+  let ratings;
   try {
     const result = await apiRequest('/api/account/me');
     preferences = result?.preferences;
+    ratings = result?.ratings;
     currentUser = result?.authenticated ? result.user : null;
     allowSignup = result?.allowSignup !== false;
   } catch (err) {
     currentUser = null;
   }
   window.MyFlixThemes.useAccount(currentUser);
-  Club.useAccount(preferences);
+  Club.useAccount(preferences,ratings);
   playback.setOwner(currentUser?.id ?? null);
   setSubtitleFontSize(getSubtitleFontSize());
   const owner = currentUser ? `user:${currentUser.id}` : 'guest';
@@ -3539,6 +3542,7 @@ function renderMovieDetailCard(item, meta) {
   body.appendChild(separator);
   body.appendChild(detailsDisclosure);
   body.appendChild(actionRow);
+  Club.rating(body,item.id,'movie');
 
   card.appendChild(posterFrame);
   card.appendChild(body);
@@ -3688,6 +3692,7 @@ function renderShowDetailCard(group, meta) {
   body.appendChild(detailsDisclosure);
   if (actionRow.childElementCount) {
     body.appendChild(actionRow);
+    Club.rating(body,group.id,'show');
   }
 
   card.appendChild(posterFrame);

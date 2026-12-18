@@ -299,6 +299,83 @@ test('signed-in users can update their profile name', async () => {
   assert.equal(payload.user.email, 'viewer@example.com');
 });
 
+test('session history separates time, playheads, rewatch completion and per-user resume', () => {
+  const { getDb, saveMediaProgress, getViewingStats } = require('../media-store');
+  const db = getDb();
+  const viewer = require('../account-store').getUserBySessionToken(normalSessionToken).id;
+  const admin = require('../account-store').getUserBySessionToken(adminSessionToken).id;
+  const movie = db.prepare("SELECT id, title FROM media_items WHERE media_type = 'movie' LIMIT 1").get();
+  const history = db.prepare('SELECT * FROM viewing_history WHERE user_id = ? ORDER BY started_at');
+  const t = Date.now() - 100000;
+  const first = { playbackId: 'session-test-001', startedAt: t, endedAt: t + 12000,
+    updatedAt: t + 15000, duration: 600, startPosition: 80, endPosition: 300, position: 350, playedSeconds: 8 };
+  db.exec('SAVEPOINT session_test');
+  try {
+    saveMediaProgress(viewer, movie.id, first);
+    saveMediaProgress(viewer, movie.id, first);
+    saveMediaProgress(viewer, movie.id, { ...first, position: 100, endPosition: 100, playedSeconds: 2,
+      updatedAt: t + 2500, endedAt: t + 2500 });
+    assert.equal(history.all(admin).length, 0);
+    const [entry] = history.all(viewer);
+    assert.equal(entry.title, movie.title);
+    assert.equal(entry.started_at, t);
+    assert.equal(entry.ended_at, t + 12000);
+    assert.equal(entry.watched_seconds, 8);
+    assert.equal(entry.start_position, 80);
+    assert.equal(entry.end_position, 300);
+    assert.equal(entry.current_resume_position, 350);
+    saveMediaProgress(viewer, movie.id, { ...first, playedSeconds: 15, endedAt: t + 30000,
+      updatedAt: t + 30000, endPosition: 599, position: 599 });
+    assert.equal(history.get(viewer).current_resume_position, 0);
+    saveMediaProgress(viewer, movie.id, { ...first, playbackId: 'session-test-002',
+      startedAt: t + 40000, endedAt: t + 50000, updatedAt: t + 50000, startPosition: 0,
+      endPosition: 9, position: 9, playedSeconds: 9 });
+    assert.deepEqual(history.all(viewer).map(row => [row.completed, row.current_resume_position]), [[1, 9], [0, 9]]);
+    assert.equal(getViewingStats(viewer).moviesWatched, 1);
+    assert.equal(getViewingStats(viewer).watchedSeconds, 24);
+    saveMediaProgress(admin, movie.id, { ...first, playedSeconds: 400 });
+    assert.equal(history.get(admin).watched_seconds, 12);
+    assert.equal(history.get(viewer).watched_seconds, 15);
+    db.prepare('DELETE FROM users WHERE id = ?').run(admin);
+    assert.equal(history.all(admin).length, 0);
+    assert.equal(history.all(viewer).length, 2);
+    assert.deepEqual(db.prepare('PRAGMA foreign_key_check').all(), []);
+  } finally {
+    db.exec('ROLLBACK TO session_test; RELEASE session_test');
+  }
+});
+
+test('schema 9 upgrade preserves undated totals and resume; a failed save rolls back all writes', () => {
+  const { getDb, migrateCatalogSchema, saveMediaProgress, getViewingStats } = require('../media-store');
+  const db = getDb();
+  const viewer = require('../account-store').getUserBySessionToken(normalSessionToken).id;
+  const { id } = db.prepare("SELECT id FROM media_items WHERE media_type = 'movie' LIMIT 1").get();
+  db.exec('SAVEPOINT history_upgrade');
+  try {
+    db.exec(`DROP TRIGGER preserve_plays; DROP VIEW viewing_history; DROP TABLE viewing_sessions;
+      ALTER TABLE media_watch_progress DROP COLUMN last_playback_id;
+      ALTER TABLE media_watch_progress DROP COLUMN ever_completed; PRAGMA user_version = 9`);
+    db.prepare('INSERT INTO playback_totals VALUES (?, ?, ?, ?)').run(viewer, id, 'old-playback', 20);
+    db.prepare('INSERT INTO media_watch_progress VALUES (?, ?, 99, 100, 100, 1, 12345)').run(viewer, id);
+    migrateCatalogSchema(db);
+    migrateCatalogSchema(db);
+    assert.equal(db.prepare('PRAGMA user_version').get().user_version, 11);
+    assert.equal(getViewingStats(viewer).moviesWatched, 1);
+    assert.equal(getViewingStats(viewer).watchedSeconds, 20);
+    assert.equal(db.prepare('SELECT position FROM media_watch_progress WHERE user_id = ?').get(viewer).position, 99);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM viewing_sessions').get().n, 0);
+    db.exec("CREATE TEMP TRIGGER fail_save BEFORE UPDATE ON media_watch_progress BEGIN SELECT RAISE(ABORT, 'test failure'); END");
+    assert.throws(() => saveMediaProgress(viewer, id, {
+      playbackId: 'new-playback', playedSeconds: 3, duration: 100, position: 3,
+      startedAt: 20000, endedAt: 23000, startPosition: 0, endPosition: 3,
+    }), /test failure/);
+    assert.equal(getViewingStats(viewer).watchedSeconds, 20);
+    assert.equal(db.prepare('SELECT COUNT(*) AS n FROM viewing_sessions').get().n, 0);
+  } finally {
+    db.exec('ROLLBACK TO history_upgrade; RELEASE history_upgrade');
+  }
+});
+
 test('account password changes and viewing statistics are account-scoped', async () => {
   const [movie] = await fetch(`${baseUrl}/api/library`).then((response) => response.json());
   const progress = await fetch(`${baseUrl}/api/account/progress`, {
@@ -552,6 +629,78 @@ async function clubRequest(url, token, method = 'GET', body) {
     body: body ? JSON.stringify(body) : undefined,
   });
 }
+
+test('account activity isolates searches, ratings, devices, removed sessions and archived plays', async () => {
+  const { getDb, saveMediaProgress, getViewingStats } = require('../media-store');
+  const db = getDb();
+  const { getUserBySessionToken } = require('../account-store');
+  const ownerId = getUserBySessionToken(normalSessionToken).id;
+  const base = '/api/account/activity';
+  const request = (route, method, body={}) => clubRequest(base+route,normalSessionToken,method,{ownerId,...body});
+  const read = async (token=normalSessionToken) => (await clubRequest(base,token)).json();
+  const { id, title } = db.prepare("SELECT id,title FROM media_items WHERE media_type='movie' LIMIT 1").get();
+  db.exec('SAVEPOINT account_activity');
+  try {
+    assert.equal((await fetch(baseUrl+base)).status,401);
+    assert.equal((await clubRequest(base+'/history',adminSessionToken,'DELETE',{ownerId,all:true})).status,409);
+    assert.equal((await request('/searches','POST',{query:'Adventure'})).status,200);
+    assert.equal((await request('/rating','PUT',{kind:'movie',id,rating:11})).status,400);
+    assert.equal((await request('/rating','PUT',{kind:'movie',id,rating:9})).status,200);
+    const data = await read();
+    assert.equal(data.devices.some(row=>row.current && !row.token),true);
+    assert.equal(data.searches[0].query,'Adventure');
+    assert.equal(data.ratings[0].rating,9);
+    assert.equal((await read(adminSessionToken)).searches.length,0);
+    assert.equal((await read(adminSessionToken)).ratings.length,0);
+    assert.equal((await request('/searches','DELETE',{all:true})).status,200);
+    assert.deepEqual((await read()).searches,[]);
+    db.prepare("INSERT INTO sessions SELECT 'alternate',user_id,created_at,last_seen_at,expires_at,device FROM sessions WHERE token=?").run(normalSessionToken);
+    assert.equal((await request('/devices','DELETE')).status,200);
+    assert.equal((await read()).devices.length,1);
+    const t = Date.now()-20000;
+    const play = {playbackId:'session-activity-1',startedAt:t,endedAt:t+4000,startPosition:0,
+      endPosition:4,playedSeconds:4,position:4,duration:600};
+    saveMediaProgress(ownerId,id,play);
+    const again = {...play,playbackId:'session-activity-2',startedAt:t+5000,endedAt:t+9000,position:20};
+    saveMediaProgress(ownerId,id,again);
+    assert.equal((await read()).history.length,2);
+    assert.equal((await request('/history','DELETE',{playbackId:again.playbackId})).status,200);
+    saveMediaProgress(ownerId,id,again);
+    assert.equal((await read()).history.length,1);
+    assert.equal(db.prepare('SELECT current_resume_position FROM viewing_history WHERE user_id=?').get(ownerId).current_resume_position,4);
+    const total = getViewingStats(ownerId).watchedSeconds;
+    db.prepare('DELETE FROM media_items WHERE id=?').run(id);
+    assert.equal(getViewingStats(ownerId).watchedSeconds,total);
+    const archived = (await read()).history[0];
+    assert.equal(archived.title,title);
+    assert.equal(archived.archived,1);
+    assert.equal((await request('/history','DELETE',{all:true})).status,200);
+    assert.deepEqual((await read()).history,[]);
+    assert.equal(getViewingStats(ownerId).watchedSeconds,0);
+  } finally {
+    db.exec('ROLLBACK TO account_activity; RELEASE account_activity');
+  }
+});
+
+test('genre and cast links follow corrected metadata without duplicating people', () => {
+  const db = require('../media-store').getDb();
+  const { storeCredits } = require('../library-schema');
+  const { id } = db.prepare("SELECT id FROM media_items WHERE media_type='movie' LIMIT 1").get();
+  db.exec('SAVEPOINT people');
+  try {
+    const change = db.prepare('UPDATE media_items SET genres_json=? WHERE id=?');
+    change.run('["Drama","Drama","Adventure"]',id);
+    change.run('["Mystery"]',id);
+    assert.deepEqual(db.prepare('SELECT name FROM title_genres t JOIN genres g ON t.genre_id=g.id WHERE title_id=?').all(id).map(r=>r.name),['Mystery']);
+    const credits = {cast:[{id:222,name:'Test',character:'Pilot'}],crew:[{id:222,name:'Test',job:'Director'}]};
+    storeCredits(db,'movie',123,credits);
+    storeCredits(db,'movie',123,credits);
+    assert.equal(db.prepare('SELECT count(*) n FROM people WHERE tmdb_id=222').get().n,1);
+    assert.equal(db.prepare('SELECT count(*) n FROM title_credits WHERE person_id=222').get().n,2);
+  } finally {
+    db.exec('ROLLBACK TO people; RELEASE people');
+  }
+});
 
 test('shared collections require an admin, preserve order, and omit hidden movies', async () => {
   const url = '/api/admin/collections';

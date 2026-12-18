@@ -1,6 +1,7 @@
 // Playback state is scoped to the signed-in viewer and to one browser tab.
 const playback = (() => {
   let session = null;
+  const sessionBreakMs = 30 * 60 * 1000;
   let ownerId = null;
   let pending = new Map();
   let retryTimer;
@@ -25,6 +26,7 @@ const playback = (() => {
   }
   function setOwner(id) {
     if (id === ownerId) return;
+    session = null;
     clearTimeout(retryTimer);
     ownerId = id;
     notice.hidden = true;
@@ -72,12 +74,15 @@ const playback = (() => {
     }
     flush();
   }
+  function newSession(mediaId) {
+    return {
+      id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
+      mediaId, ownerId, seconds: 0, previous: null, resume: 0, ready: true,
+    };
+  }
   function start(item, restart) {
     const position = getWatchPercent(item) < 100 ? Number(item.watchProgress?.position) || 0 : 0;
-    session = {
-      id: Array.from(crypto.getRandomValues(new Uint32Array(4))).join('-'),
-      ownerId, seconds: 0, previous: null, resume: restart ? 0 : position, ready: false,
-    };
+    session = { ...newSession(item.id), resume: restart ? 0 : position, ready: false };
   }
   function restorePosition() {
     if (!session || !Number.isFinite(player.duration) || player.duration <= 0) return;
@@ -87,6 +92,7 @@ const playback = (() => {
   }
   function switching() {
     if (!session?.ready) return;
+    checkpoint();
     session.resume = player.currentTime;
     session.ready = false;
     session.previous = null;
@@ -95,18 +101,44 @@ const playback = (() => {
     if (!session?.ready || player.seeking) return;
     const previous = session.previous;
     const now = performance.now();
+    const wallTime = Date.now();
     if (previous) {
       const elapsed = (now - previous.at) / 1000;
       const advanced = Math.max(0, player.currentTime - previous.time);
-      session.seconds += Math.min(elapsed, advanced / (player.playbackRate || 1));
+      const watched = Math.min(elapsed, advanced / previous.rate);
+      if (watched > 0) {
+        // Only the first real advancement starts history, not opening the player.
+        session.startedAt ??= previous.wallTime;
+        session.startPosition ??= previous.time;
+        session.seconds += watched;
+        session.endedAt = wallTime;
+        session.endPosition = player.currentTime;
+      }
     }
-    session.previous = player.paused ? null : { at: now, time: player.currentTime };
+    session.previous = player.paused || player.ended ? null
+      : { at: now, wallTime, time: player.currentTime, rate: player.playbackRate || 1 };
+  }
+  function onPlaying() {
+    if (!session?.ready) return;
+    if (session.finished || (session.endedAt && Date.now() - session.endedAt >= sessionBreakMs)) {
+      session = newSession(session.mediaId);
+    }
+    sample();
   }
   function save(mediaId, progress) {
-    if (!session?.ready || session.ownerId !== ownerId || !ownerId) return;
+    if (!session?.ready || session.mediaId !== mediaId || session.ownerId !== ownerId || !ownerId) return;
     sample();
+    const { startedAt, endedAt, startPosition, endPosition } = session;
+    // Closing an idle tab must not overwrite a newer resume point from another device.
+    const last = session.lastSave;
+    if (last && last.position === progress.position && last.percent === progress.percent
+        && last.duration === progress.duration && last.playedSeconds === session.seconds) return;
+    session.lastSave = {
+      ...progress, mediaId, ownerId, playbackId: session.id, playedSeconds: session.seconds,
+      startedAt, endedAt, startPosition, endPosition,
+    };
     applyLocalWatchProgress(mediaId, progress);
-    pending.set(session.id, { ...progress, mediaId, ownerId, playbackId: session.id, playedSeconds: session.seconds });
+    pending.set(session.id, session.lastSave);
     storeQueue();
     if (notice.hidden) flush();
   }
@@ -115,7 +147,10 @@ const playback = (() => {
   }
   {
     const video = document.getElementById('player');
-    video.addEventListener('playing', sample);
+    video.addEventListener('playing', onPlaying);
+    video.addEventListener('ended', () => { if (session) session.finished = true; });
+    video.addEventListener('waiting', () => { if (session) session.previous = null; });
+    video.addEventListener('ratechange', sample);
     video.addEventListener('timeupdate', sample);
     video.addEventListener('seeking', () => { if (session) session.previous = null; });
     video.addEventListener('seeked', sample);

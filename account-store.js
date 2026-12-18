@@ -171,7 +171,8 @@ function maybeMigrateLegacyDatabase(targetDb, targetDbPath) {
 function ensureDatabase() {
   if (dbInstance) return dbInstance;
 
-  const candidateDirs = [PREFERRED_DATA_DIR, LEGACY_DATA_DIR];
+  const candidateDirs = process.env.NODE_ENV === 'production' && process.env.DATA_DIR
+    ? [PREFERRED_DATA_DIR] : [PREFERRED_DATA_DIR, LEGACY_DATA_DIR];
   let db = null;
 
   for (const dir of candidateDirs) {
@@ -214,7 +215,11 @@ function ensureDatabase() {
       expires_at INTEGER,
       FOREIGN KEY (user_id) REFERENCES users(id) ON DELETE CASCADE
     );
+    CREATE INDEX IF NOT EXISTS idx_sessions_user ON sessions(user_id);
+  `);
 
+  const archived = !process.versions.electron && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='legacy_watch_progress'").get();
+  if (!archived) db.exec(`
     CREATE TABLE IF NOT EXISTS watch_progress (
       user_id INTEGER NOT NULL,
       media_path TEXT NOT NULL,
@@ -262,10 +267,14 @@ function ensureDatabase() {
   } catch (err) {
     // Column already exists on current databases.
   }
+  db.exec(`
+    CREATE INDEX IF NOT EXISTS idx_sessions_expiry ON sessions(expires_at);
+    CREATE INDEX IF NOT EXISTS idx_sessions_seen ON sessions(last_seen_at);
+  `);
   db.prepare('UPDATE sessions SET expires_at = created_at + ? WHERE expires_at IS NULL')
     .run(SESSION_MAX_AGE_MS);
 
-  maybeMigrateLegacyDatabase(db, activeDbPath);
+  if (!archived) maybeMigrateLegacyDatabase(db, activeDbPath);
 
   dbInstance = db;
   return dbInstance;

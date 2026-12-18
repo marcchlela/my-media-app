@@ -161,6 +161,56 @@ Catalog schema version 7 adds marker confidence and analysis provenance, subtitl
 
 Administrators can open **Settings > Library Management** or `/admin` to rescan, refresh metadata, hide or remove catalog entries without deleting media files, manage subtitles, and review intro/credits markers. Rescans read named chapters, reuse season timing templates, conservatively estimate credits, and schedule season-level audio fingerprint analysis. Manual timings remain authoritative. Users can edit their profile name, change their password, view account-scoped statistics, suggest exact TMDB titles, and choose a per-account TMDB or uploaded custom poster from movie/show details.
 
+## Server upgrade (schema 11)
+
+Before production startup upgrades an existing database, MyFlix creates a verified SQLite copy in
+`/data/backups/my-media-app-before-v11-<timestamp>.sqlite`. Startup stops if the backup cannot be
+created or verified. Keep an independent copy of the data directory, including custom posters.
+To roll back, stop the server, preserve the upgraded data directory separately, restore the snapshot as
+`my-media-app.sqlite` in a clean data directory with the corresponding posters and no stale WAL/SHM files,
+then start the previous image. Do not run the old image against schema 11.
+
+- Admin > Deployments lists completed migrations. For a local upgrade rehearsal from the Git checkout
+  with commit `de11237` available, run `node scripts/check-schema-upgrade.cjs` (disposable data only).
+- Production retires the desktop path tables to `legacy_*`. Exact matches are imported once; unmatched
+  records (including local poster paths) stay archived. Future scans retry unresolved references.
+  Standalone desktop installs keep their original tables.
+- Collections use ordered links. Genre links update when catalog metadata changes. When TMDB is
+  configured, a background job fills missing movie and series credits. Series credits are not
+  episode-specific. Credit lookups on details pages refresh the saved data.
+- Account > My activity & devices shows dated sessions, the last 20 submitted searches, private
+  ratings and active logins. Search storage can be disabled. Device labels are browser/platform
+  summaries, not unique hardware identifiers. Old logins may appear as unknown until used.
+  Clear history resets sessions, totals and resume points, not ratings, favorites or existing backups.
+
+## Viewing history
+
+Back up the database before upgrading. Startup adds session tracking for signed-in web players (including mobile).
+No dates are assigned to previous totals, guest plays or old clients. A new play, replay after ending,
+episode change or resuming after a 30-minute break starts a new session. Short pauses and changes of
+quality keep the same session. Progress is checkpointed during playback and on pause/exit; an abrupt
+disconnect can lose time since the last successful checkpoint.
+
+The SQLite view `viewing_history` combines `viewing_sessions` with the existing per-play counters
+in `playback_totals`, catalog and current resume state. Times are Unix milliseconds, positions and
+watch time are seconds. The end is the last observed playback, not the time the tab closed.
+Use `watched_seconds`, not the difference between timestamps or positions, for actual viewing time.
+The current resume position comes from `media_watch_progress` and is zero on completion. Starting a
+rewatch resets current progress but not the lifetime completion flag. Removing a catalog entry
+archives its viewing records without retaining a playable file reference. Deleting the user
+removes their history. The activity API requires an authenticated account.
+
+Example read-only query (replace `1` with the intended account ID):
+
+```sql
+SELECT datetime(started_at / 1000, 'unixepoch') AS start_utc,
+       datetime(ended_at / 1000, 'unixepoch') AS end_utc,
+       show_title, season_number, episode_number, episode_end_number, title,
+       start_position, end_position, round(watched_seconds / 60.0, 2) AS minutes_watched,
+       completed, current_resume_position
+FROM viewing_history WHERE user_id = 1 ORDER BY started_at DESC LIMIT 50;
+```
+
 ## Backups and restore
 
 Back up the complete directory:

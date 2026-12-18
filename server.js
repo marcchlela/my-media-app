@@ -230,7 +230,15 @@ function installTmdbRoutes(app) {
       if (!requireTmdbKey(res)) return;
       const id = positiveInteger(req.params.id);
       if (!id) return res.status(400).json({ error: 'Invalid TMDB ID.' });
-      try { return res.json(await tmdbGet(endpoint(id))); }
+      try {
+        const result = await tmdbGet(endpoint(id));
+        if (route.endsWith('/credits')) {
+          const movie = route.includes('/movie/');
+          const sql = movie ? "SELECT 1 FROM media_items WHERE media_type='movie' AND tmdb_id=?" : 'SELECT 1 FROM shows WHERE tmdb_id=?';
+          if (getDb().prepare(sql).get(id)) require('./library-schema').storeCredits(getDb(),movie?'movie':'show',id,result);
+        }
+        return res.json(result);
+      }
       catch (err) { return res.status(err.status || 502).json({ error: err.message }); }
     });
   }
@@ -264,6 +272,35 @@ function createApp(options = {}) {
   });
   let activeScanJobId = null;
 
+  function fillCredits() {
+    if (!TMDB_API_KEY || jobManager.snapshot().active.some(job => job.type === 'credits')) return;
+    const titles = getDb().prepare(`
+      SELECT * FROM (SELECT 'movie' kind,tmdb_id FROM media_items WHERE media_type='movie' AND available=1
+        UNION SELECT 'show',tmdb_id FROM shows) AS t
+      WHERE t.tmdb_id>0 AND NOT EXISTS (
+        SELECT 1 FROM title_credits c WHERE c.kind=t.kind AND c.tmdb_id=t.tmdb_id)
+    `).all();
+    if (!titles.length) return;
+    jobManager.start('credits','Import cast and directors',async ({ signal, update }) => {
+      let failed = 0;
+      for (const [index,title] of titles.entries()) {
+        if (signal.aborted || shuttingDown) throw new Error('Stopped credit import');
+        const {kind,tmdb_id:id} = title;
+        try {
+          const credits = await tmdbGet('/'+(kind==='movie'?'movie':'tv')+'/'+id+'/credits');
+          if (signal.aborted || shuttingDown) throw new Error('Stopped credit import');
+          require('./library-schema').storeCredits(getDb(),kind,id,credits);
+        } catch (err) {
+          if (signal.aborted || shuttingDown || [401,403,429].includes(err.status)) throw err;
+          failed++;
+        }
+        update({progress:100*(index+1)/titles.length,message:(index+1)+' of '+titles.length+' titles'});
+        await new Promise(resolve=>setTimeout(resolve,350));
+      }
+      return {checked:titles.length,failed};
+    });
+  }
+
   function startLibraryScan({ analyzeIntros = true } = {}) {
     if (scanner.getStatus().running || activeScanJobId) return { started: false, jobId: activeScanJobId, status: scanner.getStatus() };
     const job = jobManager.start('library-scan', 'Scan media library', async ({ update }) => {
@@ -277,6 +314,7 @@ function createApp(options = {}) {
       progressTimer.unref?.();
       try {
         const result = await scanner.scan();
+        if (result.started) fillCredits();
         if (result.started) void club.notifyImports(telegram, result.status, scanner.importTitles || []);
         if (analyzeIntros && tools.fingerprint?.available) introDetector.start();
         return result.status;
@@ -451,9 +489,15 @@ function createApp(options = {}) {
     playback: { default: 'direct', compatibilityFallback: !!tools.ffmpeg?.available },
   }));
 
+  const viewer = require('./viewer');
+  viewer.register(app,requireAccount);
+  function recordDevice(req, token) {
+    getDb().prepare('UPDATE sessions SET device=? WHERE token=?').run(viewer.deviceLabel(req.get('user-agent')),token);
+  }
   app.get('/api/account/me', (req, res) => res.set('Cache-Control', 'private, no-store').json({
     ok: true,
     preferences: club.preferences(req.account?.user?.id),
+    ratings: req.account?.user ? getDb().prepare('SELECT title_id,rating FROM personal_ratings WHERE user_id=?').all(req.account.user.id) : [],
     authenticated: !!req.account?.user,
     user: req.account?.user || null,
     allowSignup: ALLOW_SIGNUP,
@@ -462,12 +506,14 @@ function createApp(options = {}) {
     if (!ALLOW_SIGNUP) return res.status(403).json({ ok: false, error: 'Account creation is disabled.' });
     const result = createUserAccount(req.body || {});
     if (!result.ok) return res.status(400).json(result);
+    recordDevice(req,result.sessionToken);
     res.set('Set-Cookie', sessionCookie(result.sessionToken));
     return res.status(201).json({ ok: true, user: result.user, sessionToken: result.sessionToken });
   });
   app.post('/api/account/login', createLoginLimiter(), (req, res) => {
     const result = loginUserAccount(req.body || {});
     if (!result.ok) return res.status(401).json(result);
+    recordDevice(req,result.sessionToken);
     res.set('Set-Cookie', sessionCookie(result.sessionToken));
     return res.json({ ok: true, user: result.user, sessionToken: result.sessionToken });
   });
@@ -665,6 +711,7 @@ function createApp(options = {}) {
   app.get('/api/admin/library/checks', requireAdmin, (_req, res) => res.json(club.libraryChecks()));
   app.get('/api/admin/deployments', requireAdmin, (_req, res) => res.json({
     deployments: getDb().prepare('SELECT * FROM deployment_history ORDER BY id DESC LIMIT 100').all(),
+    migrations: getDb().prepare('SELECT * FROM schema_migrations ORDER BY version DESC').all(),
     telegramEnabled: !!(telegram.token && telegram.chat),
   }));
   app.patch('/api/admin/deployments/:id', requireAdmin, (req, res) => {
@@ -830,6 +877,7 @@ function createApp(options = {}) {
     services: { hlsManager, introDetector, jobManager, streamManager, tools },
     build: webAssets.version,
     startLibraryScan,
+    fillCredits,
   };
 }
 
@@ -851,7 +899,10 @@ async function readLegacyLibrary() {
 
 async function startServer(options = {}) {
   await fs.promises.mkdir(DATA_DIR, { recursive: true });
+  const schema = require('./library-schema');
+  if (NODE_ENV === 'production') schema.backupBeforeUpgrade(DATA_DIR);
   migrateCatalogSchema();
+  if (NODE_ENV === 'production') require('./media-store').atomic(getDb(), () => schema.retireLegacy(getDb()));
   pruneExpiredSessions();
   const scanner = options.scanner || new MediaScanner({ moviesDir: MOVIES_DIR, tvShowsDir: TV_SHOWS_DIR });
   await scanner.importLegacyLibrary(await readLegacyLibrary());
@@ -870,6 +921,7 @@ async function startServer(options = {}) {
     }
   }
   if (SCAN_ON_STARTUP) created.startLibraryScan({ analyzeIntros: true });
+  else created.fillCredits();
   if (DAILY_BACKUP || CACHE_LIMIT_GB) {
     const { hlsManager, streamManager } = created.services;
     let running = false;
