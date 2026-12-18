@@ -68,9 +68,21 @@ const csp = "default-src 'self'; img-src 'self' data: https://image.tmdb.org; me
       const wheel = page.locator('.movie-night-wheel');
       assert.match(await wheel.evaluate((node) => getComputedStyle(node).backgroundImage), /conic-gradient/);
       assert.equal(await wheel.evaluate((node) => getComputedStyle(node, '::before').backgroundColor), 'rgb(243, 201, 78)');
-      const circle = await wheel.boundingBox(); assert.ok(Math.abs(circle.width - circle.height) < 1);
-      const label = await wheel.locator('span').evaluate((node) => { const range = document.createRange(); range.selectNodeContents(node); const rect = range.getBoundingClientRect(); return { x: rect.x + rect.width / 2, y: rect.y + rect.height / 2 }; });
-      assert.ok(Math.abs(label.x - circle.x - circle.width / 2) < 1 && Math.abs(label.y - circle.y - circle.height / 2) < 3, 'Spin text is centered');
+      const checkWheel = async () => {
+        // Capture both rectangles in the same frame while the dialog is moving.
+        const [dx,dy,skew] = await wheel.evaluate(node => {
+          const range = document.createRange();
+          range.selectNodeContents(node.querySelector('span'));
+          const label = range.getBoundingClientRect(), circle = node.getBoundingClientRect();
+          return [label.x-circle.x+(label.width-circle.width)/2, label.y-circle.y+(label.height-circle.height)/2,
+            circle.width-circle.height];
+        });
+        assert.ok(Math.abs(skew) < 1);
+        assert.ok(Math.abs(dx) < 1 && Math.abs(dy) < 3, 'Spin text is centered');
+      };
+      await checkWheel();
+      await page.locator('.lounge-dialog').evaluate(node => Promise.all(node.getAnimations().map(animation => animation.finished)));
+      await checkWheel();
       await noOverflow(); await page.screenshot({ path: path.join(output, `store-wheel-ready-${width}.png`) });
       await wheel.click(); await page.waitForTimeout(250);
       assert.equal(await wheel.getAttribute('aria-busy'), 'true');
